@@ -50,19 +50,20 @@ export function chartHTML(n, vm, type) {
 
   /* ── Шкала интервалов: дни/часы + функция «дата заказа → индекс» ── */
   const isHourly = mode === "day" || mode === "yesterday";
+  const rangeDays = mode === "twoMonths" ? 60 : mode === "week" ? 7 : 30;
   let labels = [], idxOf, N, dayKeys = null;
   if (isHourly) {
     for (let i = 0; i < 24; i++) labels.push(i % 3 === 0 ? i + ":00" : "");
     N = 24;
     idxOf = (o) => hourOf(o);
   } else {
-    const span = mode === "week" ? 7 : 30;
+    const span = rangeDays;
     const days = [];
     for (let i = span - 1; i >= 0; i--) days.push(iso(Date.now() - i * 864e5));
     const pos = {};
     days.forEach((d, i) => (pos[d] = i));
-    const every = mode === "month" ? 3 : 1;
-    labels = days.map((d, i) => i % every === 0
+    const every = mode === "twoMonths" ? 5 : mode === "month" ? 3 : 1;
+    labels = days.map((d, i) => i % every === 0 || i === days.length - 1
       ? new Date(d + "T12:00:00").toLocaleDateString("ru", { day: "numeric", month: "short" }).replace(".", "")
       : "");
     N = span;
@@ -108,7 +109,7 @@ export function chartHTML(n, vm, type) {
     const step = isHourly ? 3 : 1;
     for (let i = 0; i < N; i += step) {
       if (!labels[i]) continue;
-      const fs = isHourly ? 8 : mode === "month" ? 7 : 9;
+      const fs = isHourly ? 8 : mode === "twoMonths" ? 6 : mode === "month" ? 7 : 9;
       out += `<text x="${L + i * gW + gW / 2}" y="${HB - 4}" text-anchor="middle" font-size="${fs}" fill="var(--ink3)">${labels[i]}</text>`;
     }
     return out;
@@ -168,7 +169,7 @@ export function chartHTML(n, vm, type) {
   /* Температура под графиком: максимум днём или минимум ночью. */
   const wxStrip = () => {
     if (!wxOn) return "";
-    const y0 = HB + 2, h = 14, fs = mode === "month" ? 6.5 : 8;
+    const y0 = HB + 2, h = 14, fs = mode === "twoMonths" ? 5.5 : mode === "month" ? 6.5 : 8;
     const values = WX_MODE === "night" ? WX.min : WX.max;
     const caption = WX_MODE === "night" ? "ночью" : "днём";
     let out = `<text x="${L - 3}" y="${y0 + 10}" text-anchor="end" font-size="6.5" fill="var(--ink3)">${caption}</text>`;
@@ -185,7 +186,7 @@ export function chartHTML(n, vm, type) {
   /* полная подпись интервала для подсказки */
   const labelOf = (i) => {
     if (isHourly) return i + ":00";
-    const span = mode === "week" ? 7 : 30;
+    const span = rangeDays;
     return new Date(iso(Date.now() - (span - 1 - i) * 864e5) + "T12:00:00").toLocaleDateString("ru", { day: "numeric", month: "short" });
   };
   /* «640 → 799 ₽, разброс 25%» — чтобы масштаб читался цифрой, а не на глаз */
@@ -204,7 +205,7 @@ export function chartHTML(n, vm, type) {
   };
 
   const on = (v, k) => (v === k ? "on" : "");
-  const modeName = mode === "day" ? "день" : mode === "yesterday" ? "вчера" : mode === "week" ? "неделя" : "месяц";
+  const modeName = mode === "day" ? "день" : mode === "yesterday" ? "вчера" : mode === "week" ? "неделя" : mode === "twoMonths" ? "2 месяца" : "месяц";
   const controls = `<span style="display:flex;align-items:center;gap:8px">
       <span class="ctog">
         <button class="${cd.deep ? "" : "on"}" onclick="App.chartDeep(${n},false)">Обычный</button>
@@ -224,6 +225,7 @@ export function chartHTML(n, vm, type) {
         <button class="${on(mode, "yesterday")}" onclick="App.setChartMode(${n},'yesterday')">Вчера</button>
         <button class="${on(mode, "week")}" onclick="App.setChartMode(${n},'week')">Неделя</button>
         <button class="${on(mode, "month")}" onclick="App.setChartMode(${n},'month')">Месяц</button>
+        <button class="${on(mode, "twoMonths")}" onclick="App.setChartMode(${n},'twoMonths')">2 мес.</button>
       </span>
     </span>`;
 
@@ -245,7 +247,7 @@ export function chartHTML(n, vm, type) {
     if (ghost) (vm.yestO || []).forEach((o) => { const i = hourOf(o); if (i >= 0 && i < N) ghost[i] += valOf(o); });
 
     const max = Math.max(...cur, ...(ghost || []), 1);
-    const lblFs = mode === "month" ? 6 : 7;
+    const lblFs = mode === "twoMonths" ? 5 : mode === "month" ? 6 : 7;
     let bars = "", tops = "";   /* tops — подписи над столбиками, рисуются поверх линии цены */
 
     if (ghost) {
@@ -358,7 +360,7 @@ export function chartHTML(n, vm, type) {
     });
     bars += `<g class="bcol">${col}</g>`;
     if (colTot > 0) topY[i] = T + cH - (colTot / max) * cH - 4;
-    if (colTot > 0) tops += `<text x="${bx + bW / 2}" y="${T + cH - (colTot / max) * cH - 4}" text-anchor="middle" font-size="${mode === "month" ? 6.5 : 8}" fill="var(--ink)" font-weight="700" paint-order="stroke" stroke="#fff" stroke-width="2.5">${fv(colTot)}</text>`;
+    if (colTot > 0) tops += `<text x="${bx + bW / 2}" y="${T + cH - (colTot / max) * cH - 4}" text-anchor="middle" font-size="${mode === "twoMonths" ? 5.5 : mode === "month" ? 6.5 : 8}" fill="var(--ink)" font-weight="700" paint-order="stroke" stroke="#fff" stroke-width="2.5">${fv(colTot)}</text>`;
   }
 
   const levelName = level === 1 ? "по предметам" : level === 2 ? "по группам" : "по артикулам";

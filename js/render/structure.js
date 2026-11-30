@@ -14,14 +14,15 @@ export function structureHTML(n) {
   const mode = CM[n] || "day";
   const valueMode = DV[n] || "qty";
   const type = vm.isOz ? "oz" : "wb";
-  const modeName = mode === "day" ? "сегодня" : mode === "yesterday" ? "вчера" : mode === "week" ? "неделя" : "месяц";
+  const modeName = mode === "day" ? "сегодня" : mode === "yesterday" ? "вчера" : mode === "week" ? "неделя" : mode === "twoMonths" ? "2 месяца" : "месяц";
 
   /* Заказы за диапазон — тот же принцип, что и в графике */
   let orders;
   if (type === "wb") orders = profitabilityOrders(vm,n);
   else if (mode === "week") orders = vm.orders7 || [];
-  else if (mode === "month") {
-    const w = iso(Date.now() - 30 * 864e5);
+  else if (mode === "month" || mode === "twoMonths") {
+    const span = mode === "twoMonths" ? 60 : 30;
+    const w = iso(Date.now() - (span - 1) * 864e5);
     const dOf = (o) => ((type === "wb" ? o.date : o.in_process_at || o.created_at) || "").slice(0, 10);
     orders = (vm.allOrders || []).filter((o) => dOf(o) >= w);
   } else if (mode === "yesterday") orders = vm.yestO || [];
@@ -97,6 +98,7 @@ export function structureHTML(n) {
       <button class="${onp("yesterday")}" onclick="App.setChartMode(${n},'yesterday')">Вчера</button>
       <button class="${onp("week")}" onclick="App.setChartMode(${n},'week')">Неделя</button>
       <button class="${onp("month")}" onclick="App.setChartMode(${n},'month')">Месяц</button>
+      <button class="${onp("twoMonths")}" onclick="App.setChartMode(${n},'twoMonths')">2 мес.</button>
     </span>`;
 
   const valueButton=(value,label)=>`<button class="${valueMode===value?"on":""}" onclick="App.setDemandValue(${n},'${value}')">${label}</button>`;

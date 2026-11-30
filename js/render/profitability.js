@@ -119,6 +119,10 @@ export function profitabilityOrders(vm,cab){
   const mode=CM[cab]||"day";
   if(mode==="week")return vm.orders7||[];
   if(mode==="yesterday")return vm.yestO||[];
+  if(mode==="twoMonths"){
+    const start=iso(Date.now()-59*864e5);
+    return (vm.allOrders||[]).filter(o=>String(o.date||"").slice(0,10)>=start);
+  }
   if(mode==="month"){
     const start=iso(Date.now()-30*864e5);
     return (vm.allOrders||[]).filter(o=>String(o.date||"").slice(0,10)>=start);
@@ -247,7 +251,7 @@ export function profitabilityHTML(cab,vm){
       '</tr>'+(opened()[keyOf(cab,r.art)]?detail(cab,r,st,z):"");
   }).join("");
   const qty=records.reduce((s,x)=>s+x.r.qty,0),sum=records.reduce((s,x)=>s+x.r.sum,0),buy=records.reduce((s,x)=>s+x.buySum,0),profit=records.reduce((s,x)=>s+x.profitSum,0);
-  const period=(CM[cab]||"day")==="month"?"30 дней":(CM[cab]||"day")==="week"?"7 дней":(CM[cab]||"day")==="yesterday"?"вчера":"сегодня";
+  const period=(CM[cab]||"day")==="twoMonths"?"2 месяца":(CM[cab]||"day")==="month"?"30 дней":(CM[cab]||"day")==="week"?"7 дней":(CM[cab]||"day")==="yesterday"?"вчера":"сегодня";
   return '<div class="sec" id="profitability'+cab+'"><style>'+
     '#profitability'+cab+' .tw{width:100%;max-width:100%;overflow:hidden}'+
     '#profitability'+cab+' table{width:max-content!important;min-width:0!important;max-width:100%;table-layout:auto;border-collapse:collapse;font-size:10px}'+

@@ -25,10 +25,21 @@ function periodData(d, type, days) {
 
 export const weekData = (d, type) => periodData(d, type, 7);
 export const monthData = (d, type) => periodData(d, type, 30);
+export const twoMonthsData = (d, type) => periodData(d, type, 60);
 
 export function metricsHTML(n, vm, type) {
   const accent = type === "oz" ? " oz" : " g";
   const mode = CM[n];
+
+  if (mode === "twoMonths") {
+    const k = twoMonthsData(vm, type);
+    return `<div class="mg">
+      <div class="mc"><div class="ml">Заказы за 2 месяца</div><div class="mv${type === "oz" ? " oz" : ""}">${k.twC}</div><div class="md">≈ ${Math.round(k.twC / 60)} в день</div></div>
+      <div class="mc"><div class="ml">Среднее в день</div><div class="mv">${Math.round(k.twC / 60)} шт.</div></div>
+      <div class="mc"><div class="ml">Сумма за 2 месяца</div><div class="mv sm${accent}">${fmt(k.twR)}</div></div>
+      <div class="mc"><div class="ml">В среднем за день</div><div class="mv sm">${fmt(k.twR / 60)}</div></div>
+    </div>`;
+  }
 
   if (mode === "week" || mode === "month") {
     const k = mode === "week" ? weekData(vm, type) : monthData(vm, type);

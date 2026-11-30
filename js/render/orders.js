@@ -17,12 +17,13 @@ function wbModel(wtype) {
 
 export function ordersHTML(n, vm, type) {
   const mode = CM[n] || "day";
-  const weekMode = mode === "week" || mode === "month";
+  const weekMode = mode === "week" || mode === "month" || mode === "twoMonths";
   const timeOf = (o) => (type === "wb" ? o.date : o.in_process_at || o.created_at);
 
   let orders;
-  if (mode === "month") {
-    const wk = iso(Date.now() - 30 * 864e5);
+  if (mode === "month" || mode === "twoMonths") {
+    const span = mode === "twoMonths" ? 60 : 30;
+    const wk = iso(Date.now() - (span - 1) * 864e5);
     orders = (vm.allOrders || []).filter((o) => (timeOf(o) || "").slice(0, 10) >= wk);
   } else if (mode === "week") orders = vm.orders7 || [];
   else if (mode === "yesterday") orders = vm.yestO || [];
