@@ -16,9 +16,9 @@ import { ADS_DRR_TARGET } from "../config.js";
 
 const LS = (k, ok, def) => { try { const v = localStorage.getItem(k); return ok.includes(v) ? v : def; } catch { return def; } };
 const SV = (k, v) => { try { localStorage.setItem(k, v); } catch { /* */ } };
-let PER = LS("adPer", ["1", "7", "14", "30", "60"], "7");
+let PER = LS("adPer", ["1", "7", "14", "30"], "7");
 let ROWS = LS("adRows", ["g", "a"], "a");
-export function setAdPer(p) { PER = ["1", "7", "14", "30", "60"].includes(p) ? p : "7"; SV("adPer", PER); }
+export function setAdPer(p) { PER = ["1", "7", "14", "30"].includes(p) ? p : "7"; SV("adPer", PER); }
 export function setAdRows(r) { ROWS = r === "g" ? "g" : "a"; SV("adRows", ROWS); }
 /* раскрытые группы (поисковые запросы) и «показать все запросы» — по кабинету, только на время сессии */
 const OPEN = { 1: new Set(), 2: new Set() }, ALLQ = { 1: new Set(), 2: new Set() };
@@ -232,7 +232,7 @@ export function adsHTML(n) {
     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
       <span>${title}${ok ? ` <span style="font-size:11px;color:var(--ink3)">· по фильтру</span>` : ""}</span>
       <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        ${pill([["1", "Вчера"], ["7", "7 дней"], ["14", "14 дней"], ["30", "30 дней"], ["60", "2 мес."]], PER, "setAdPer", n)}
+        ${pill([["1", "Вчера"], ["7", "7 дней"], ["14", "14 дней"], ["30", "30 дней"]], PER, "setAdPer", n)}
         <span onclick="App.reloadAds(${n})" style="font-size:10px;color:var(--ink2);cursor:pointer;border-bottom:1px dotted var(--ink3)" data-tip="Загрузить статистику рекламы заново">↻</span>
       </span>
     </div>
