@@ -6,12 +6,13 @@ import { wbGet, wbPost } from "./wb.js";
    2) GET /adv/v3/fullstats?ids=…&beginDate=…&endDate=… — до 50 кампаний и 31 дня за запрос,
       лимит WB 3 запроса в минуту (очередь монитора и так держит паузу 20 с).
    Берём статусы 7 (завершена), 9 (идёт), 11 (пауза); завершённые раньше периода пропускаем.
+   Грузим 60 полных дней двумя отрезками, т.к. WB принимает не больше 31 дня за запрос.
    Результат: ADS[cab].nm[nmId][YYYY-MM-DD] = { views, clicks, atbs, sum, orders, sum_price }
    (по товару внутри кампаний; кампании и площадки сложены).
    ══════════════════════════════════════════════════════════ */
 
 const BASE = "https://advert-api.wildberries.ru";
-export const ADS_DAYS = 30;                 /* грузим 30 полных дней, переключатель режет 7 / 14 / 30 */
+export const ADS_DAYS = 60;                 /* данные для переключателя до 2 месяцев */
 export const ADS = { 1: null, 2: null };
 const inflight = {};
 
@@ -22,7 +23,7 @@ export function loadAds(cab, { force = false } = {}) {
   if (ADS[cab] && !ADS[cab].error && !force) return Promise.resolve(ADS[cab]);
   if (inflight[cab]) return inflight[cab];
   inflight[cab] = (async () => {
-    const to = mskDay(-1), from = mskDay(-ADS_DAYS);         /* без сегодня — день ещё идёт */
+    const to = mskDay(-1), from = mskDay(-(ADS_DAYS - 1));   /* ровно 60 дней, без сегодня — день ещё идёт */
     const res = { from, to, nm: {}, names: {}, campaigns: 0, at: Date.now(), error: null };
     try {
       const cnt = await wbGet(`${BASE}/adv/v1/promotion/count`, cab, force);
@@ -35,10 +36,17 @@ export function loadAds(cab, { force = false } = {}) {
         }
       }
       res.campaigns = ids.length;
+      const ranges = [];
+      for (let begin = from; begin <= to;) {
+        const end = addDays(begin, 30) <= to ? addDays(begin, 30) : to; /* максимум 31 календарный день */
+        ranges.push([begin, end]);
+        begin = addDays(end, 1);
+      }
       for (let i = 0; i < ids.length; i += 50) {
         const part = ids.slice(i, i + 50).join(",");
-        const data = await wbGet(`${BASE}/adv/v3/fullstats?ids=${part}&beginDate=${from}&endDate=${to}`, cab, force);
-        for (const c of Array.isArray(data) ? data : []) {
+        for (const [begin, end] of ranges) {
+          const data = await wbGet(`${BASE}/adv/v3/fullstats?ids=${part}&beginDate=${begin}&endDate=${end}`, cab, force);
+          for (const c of Array.isArray(data) ? data : []) {
           for (const d of c.days || []) {
             const day = String(d.date || "").slice(0, 10);
             for (const app of d.apps || []) {
@@ -51,6 +59,7 @@ export function loadAds(cab, { force = false } = {}) {
               }
             }
           }
+          }
         }
       }
     } catch (e) {
@@ -61,6 +70,10 @@ export function loadAds(cab, { force = false } = {}) {
     return res;
   })();
   return inflight[cab];
+}
+
+function addDays(day, n) {
+  return iso(Date.parse(day + "T00:00:00Z") + n * 864e5);
 }
 
 /* ══════════════════════════════════════════════════════════
