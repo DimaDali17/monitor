@@ -53,6 +53,20 @@ const { whRequired, ozBase, isStopped, isStoppedSize, STOP_LIST } = await import
 const { wbPrice, ozRev } = await import("../js/utils.js");
 const fs = await import("node:fs");
 const STATE = process.env.BOT_STATE || ".bot-state/fbs.json";
+const NOTICE_STATE = STATE.replace(/[^/]*$/, "notices.json");
+let sentNotices = {};
+try { sentNotices = JSON.parse(fs.readFileSync(NOTICE_STATE, "utf8")).sent || {}; } catch { /* первый запуск */ }
+
+const mskDay = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10);
+const alreadySent = (key) => !!sentNotices[key];
+function rememberSent(key) {
+  const today = mskDay();
+  const cutoff = new Date(Date.parse(`${today}T00:00:00Z`) - 90 * 864e5).toISOString().slice(0, 10);
+  sentNotices[key] = today;
+  for (const [k, d] of Object.entries(sentNotices)) if (d < cutoff) delete sentNotices[k];
+  fs.mkdirSync(NOTICE_STATE.replace(/\/[^/]*$/, ""), { recursive: true });
+  fs.writeFileSync(NOTICE_STATE, JSON.stringify({ sent: sentNotices }));
+}
 
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const MAX_LINES = 15;   /* в одном блоке; остальное — «и ещё N» */
@@ -72,9 +86,10 @@ async function send(text) {
       /* запасной путь: тот же текст без разметки — лучше некрасиво, чем ничего */
       const plain = text.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
       r = await post(chat, { text: plain.slice(0, 4000) });
-      if (!r.ok) { console.error("Telegram не принял и простой текст:", r.status, await r.text()); process.exitCode = 1; }
+      if (!r.ok) { console.error("Telegram не принял и простой текст:", r.status, await r.text()); process.exitCode = 1; return false; }
     }
   }
+  return true;
 }
 
 /* Кабинет: загрузить, применить «кабинетный» пул сырья (как в мониторе), построить вьюмодель */
@@ -210,7 +225,7 @@ if ((MODE === "morning" && mskNow.getUTCDay() === 1) || MODE === "weekly") {
       .map(([g, q]) => [g, pctCh(q, grp.prv[g])]).filter(([, p]) => p != null);
     const up = gch.filter(([, p]) => p > 0).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([g, p]) => `${esc(g)} ${arrow(p)}`);
     const dn = gch.filter(([, p]) => p < 0).sort((a, b) => a[1] - b[1]).slice(0, 2).map(([g, p]) => `${esc(g)} ${arrow(p)}`);
-    msgs.push({ link: false, text: `📅 <b>Неделя ${ddmm(curFrom)}–${ddmm(curTo)}</b>\n\n` + lines.join("\n") +
+    msgs.push({ link: false, dedupeKey: `weekly:${curFrom}:${curTo}`, text: `📅 <b>Неделя ${ddmm(curFrom)}–${ddmm(curTo)}</b>\n\n` + lines.join("\n") +
       `\n<b>Всего: ${nfw(T.cur.c)} зак. · ${rubM(T.cur.r)}</b>${ch != null ? ` (${arrow(ch)} к ${ddmm(prvFrom)}–${ddmm(prvTo)})` : ""}` +
       `\nВ среднем ${rubM(T.cur.r / 7)} в день` +
       (verdict ? `\n\n${verdict}` : "") +
@@ -387,8 +402,8 @@ if ((MODE === "morning" || MODE === "penalties") && !process.env.BOT_FAKE) {
     return o ? o.supplierArticle : null;
   };
   try {
-    const text = await checkPenalties({ WORKER, authHeader, cabName, artOf, skip: (cab, a) => !!a && isStopped(a, cab), fs, statePath: (process.env.BOT_STATE || ".bot-state/fbs.json").replace(/[^/]*$/, "pen.json") });
-    msgs.push({ link: false, text });
+    const result = await checkPenalties({ WORKER, authHeader, cabName, artOf, skip: (cab, a) => !!a && isStopped(a, cab), fs, statePath: (process.env.BOT_STATE || ".bot-state/fbs.json").replace(/[^/]*$/, "pen.json") });
+    msgs.push({ link: false, dedupeKey: result.noNew ? `penalties-empty:${mskDay()}` : null, text: result.text });
   } catch (e) {
     problems.push(`⚠️ Удержания и замеры: проверка не удалась — ${esc(e.message)}`);
   }
@@ -410,9 +425,13 @@ if (!msgs.length) {
   console.log("Нечего сообщать — молчим");
 } else {
   for (const m of msgs) {
-    const { text, link = true } = typeof m === "string" ? { text: m } : m;
+    const { text, link = true, dedupeKey } = typeof m === "string" ? { text: m } : m;
+    if (dedupeKey && alreadySent(dedupeKey)) {
+      console.log(`Повтор уведомления пропущен: ${dedupeKey}`);
+      continue;
+    }
     const full = text + (link ? `\n\n<a href="https://dimadali17.github.io/monitor/">Открыть монитор</a>` : "");
     console.log(full + "\n---");
-    await send(full);
+    if (await send(full) && dedupeKey) rememberSent(dedupeKey);
   }
 }

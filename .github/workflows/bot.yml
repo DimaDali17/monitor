@@ -48,7 +48,7 @@ jobs:
           fi
           node scripts/bot.mjs "$MODE"
       - name: Сохранить память остатков
-        if: always() && hashFiles('.bot-state/fbs.json') != ''
+        if: always() && (hashFiles('.bot-state/fbs.json') != '' || hashFiles('.bot-state/notices.json') != '')
         uses: actions/cache/save@v4
         with:
           path: .bot-state
