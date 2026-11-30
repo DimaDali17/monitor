@@ -58,8 +58,10 @@ export async function checkSupplies({ WORKER, authHeader, cabName, statePath, fs
       /* поставки, созданные за последние 60 дней (активные — среди них) */
       const from = isoDay(now - 60 * 864e5), till = isoDay(now + 864e5);
       list = (await call(cab, "POST", `${HOST}/api/v1/supplies?limit=1000&offset=0`, { dates: [{ from, till, type: "createDate" }] })) || [];
+      console.log(`${cabName(cab)}: поставки WB — API OK, записей: ${list.length}`);
     } catch (e) {
       state.fails[cab] = (state.fails[cab] || 0) + 1;
+      console.log(`${cabName(cab)}: поставки WB — ошибка API: ${esc(e.message)}`);
       /* разовый сбой — молчим; пишем, только если не проверилось 3 раза подряд (≈3 часа) */
       if (state.fails[cab] >= 3) errors.push(`${cabName(cab)}: ${esc(e.message)} (уже ${state.fails[cab]} проверки подряд)`);
       continue;
