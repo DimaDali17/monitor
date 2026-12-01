@@ -35,19 +35,30 @@ function applyFilters(n, d) {
   const arts = FA[n], subs = FP[n], groups = FG[n], isOz = d.isOz;
   const baseOz = (oid) => { const x = oid || ""; const i = x.lastIndexOf("_"); return i > 0 ? x.slice(0, i) : x; };
   const grpOf = (a) => { const g = artGroup(a); return g ? (g.kratko || "") : ""; };
+  const norm = (x) => String(x || "").trim().toLowerCase();
+  const artsN = arts.map(norm), subsN = subs.map(norm), groupsN = groups.map(norm);
 
   /* артикулы сравниваем без учёта регистра и пробелов (WB местами пишет black / Black) */
   const nA = (x) => String(x || "").trim().toLowerCase();
   const artsL = arts.map(nA);
   const hasArt = (x) => artsL.includes(nA(x));
 
+  /* Складской отчёт WB содержит остатки и склады, но часто не содержит предмета.
+     Берём предмет из заказов/карточки по артикулу, чтобы фильтр не выкидывал FBW. */
+  const subjByArt = {};
+  if (!isOz) {
+    for (const r of (d.stocks || [])) { const k = norm(r.supplierArticle); const sj = r.subject || r.category; if (k && sj && !subjByArt[k]) subjByArt[k] = sj; }
+    for (const o of (d.allOrders || [])) { const k = norm(o.supplierArticle); const sj = o.subject || o.category; if (k && sj && !subjByArt[k]) subjByArt[k] = sj; }
+  }
+  const subjectOf = (row, art) => subjByArt[norm(art)] || row.subject || row.category || (artGroup(art) || {}).predmet || "";
+
   const orderOk = (o) => {
     const artOk = !arts.length || (isOz
       ? (o.products || []).some((p) => hasArt(p.offer_id))
       : hasArt(o.supplierArticle));
     const subOk = !subs.length || (isOz
-      ? (o.products || []).some((p) => subs.some((s) => (p.name || "").startsWith(s)))
-      : subs.includes(o.subject || o.category || ""));
+      ? (o.products || []).some((p) => subsN.some((s) => norm(p.name).startsWith(s)))
+      : subsN.includes(norm(subjectOf(o, o.supplierArticle))));
     const grpOk = !groups.length || (isOz
       ? (o.products || []).some((p) => groups.includes(grpOf(baseOz(p.offer_id))))
       : groups.includes(grpOf(o.supplierArticle)));
@@ -58,7 +69,7 @@ function applyFilters(n, d) {
     const artOk = !arts.length || (isOz
       ? hasArt(s.item_code || s.offer_id)
       : hasArt(s.supplierArticle));
-    const subOk = isOz || !subs.length || subs.includes(s.subject || s.category || "");
+    const subOk = isOz || !subs.length || subsN.includes(norm(subjectOf(s, s.supplierArticle)));
     const grpOk = !groups.length || groups.includes(grpOf(isOz ? (s.item_code || s.offer_id) : s.supplierArticle));
     return artOk && subOk && grpOk;
   };
@@ -68,13 +79,6 @@ function applyFilters(n, d) {
      а не из номенклатуры: там предмет может быть записан иначе или артикула нет,
      и тогда FBS молча пропадал при фильтре. Артикулы сравниваем без учёта регистра
      и пробелов: WB местами отдаёт «black» и «Black» для одного артикула. */
-  const norm = (x) => String(x || "").trim().toLowerCase();
-  const artsN = arts.map(norm), subsN = subs.map(norm), groupsN = groups.map(norm);
-  const subjByArt = {};
-  if (!isOz) {
-    for (const r of (d.stocks || [])) { const k = norm(r.supplierArticle); const sj = r.subject || r.category; if (k && sj && !subjByArt[k]) subjByArt[k] = sj; }
-    for (const o of (d.allOrders || [])) { const k = norm(o.supplierArticle); const sj = o.subject || o.category; if (k && sj && !subjByArt[k]) subjByArt[k] = sj; }
-  }
   const fbsOk = (art) => {
     const a = norm(art);
     const g = artGroup(art) || {};
