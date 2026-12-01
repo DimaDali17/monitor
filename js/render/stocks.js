@@ -60,7 +60,6 @@ export function stocksHTML(n) {
   </div>`;
 }
 
-const pct = (v, max) => Math.max(2, Math.round(Math.abs(v) / Math.max(1, max) * 100));
 const stockFbwByDistrict = (v, district) => {
   const cells = Object.entries(v.stockCols || v.wh || {});
   const kinds = v.stockColKinds || {};
@@ -87,43 +86,48 @@ export function stocksStructureHTML(n) {
   const districtRows = districts.filter((d) => filter.district === "all" || d.name === filter.district);
   const visibleFbw = filter.district === "all" ? fbwTotal : (districtRows[0]?.total || 0);
   const fbs = filter.type === "fbw" ? [] : (vm.stockStructure?.fbs || []);
-  const max = Math.max(visibleFbw, ...fbs.map((x) => x.total), ...districtRows.map((x) => x.total), 1);
-  const row = (label, value, depth, color, onClick = "", open = false, tip = "") => `<div ${onClick ? `onclick="${onClick}"` : ""} title="${esc(tip || label)}" style="display:grid;grid-template-columns:minmax(125px,36%) 1fr minmax(50px,auto);align-items:center;gap:8px;min-height:22px;font-size:11px;${onClick ? "cursor:pointer" : ""}">
-    <div style="padding-left:${depth * 14}px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink2)">${onClick ? `<span style="display:inline-block;width:12px;color:var(--ink3)">${open ? "▼" : "▶"}</span>` : `<span style="display:inline-block;width:12px"></span>`}${esc(label)}</div>
-    <div style="background:var(--bg3);border-radius:4px;height:10px"><div style="width:${pct(value,max)}%;height:100%;background:${color};border-radius:4px"></div></div>
-    <div style="text-align:right;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums">${Math.round(value).toLocaleString("ru-RU")} шт.</div>
-  </div>`;
-
   const showWb = filter.type !== "fbs";
   const wbOpen = opened.wb || filter.district !== "all";
-  let bars = "";
+  const fbsTotal = fbs.reduce((sum, x) => sum + x.total, 0);
+  const total = filter.type === "fbw" ? visibleFbw : filter.type === "fbs" ? fbsTotal : visibleFbw + fbsTotal;
+  const fmtQty = (value) => Math.round(value).toLocaleString("ru-RU");
+  const fmtShare = (value, base = total) => `${base > 0 ? (value / base * 100).toLocaleString("ru-RU", { maximumFractionDigits: 1, minimumFractionDigits: 0 }) : "0"}%`;
+  const row = (label, value, depth, options = {}) => {
+    const { click = "", open = false, color = "var(--ink)", tip = label, shareBase = total, totalRow = false } = options;
+    const disclosure = click ? `<span style="display:inline-block;width:14px;color:var(--ink3)">${open ? "▼" : "▶"}</span>` : `<span style="display:inline-block;width:14px"></span>`;
+    return `<tr${totalRow ? ' class="stock-structure-total"' : ""} ${click ? `onclick="${click}"` : ""} title="${esc(tip)}" style="${click ? "cursor:pointer;" : ""}${totalRow ? "font-weight:700;" : ""}">
+      <td style="padding-left:${8 + depth * 14}px;color:${color};white-space:nowrap">${disclosure}${esc(label)}</td>
+      <td style="text-align:right;color:${color};font-variant-numeric:tabular-nums;font-weight:600">${fmtQty(value)} шт.</td>
+      <td style="text-align:right;color:var(--ink2);font-variant-numeric:tabular-nums">${fmtShare(value, shareBase)}</td>
+    </tr>`;
+  };
+
+  let rows = row("Итого", total, 0, { totalRow: true, tip: "Общий остаток по выбранным фильтрам; сводные и вложенные строки ниже повторно не суммируются" });
   if (showWb) {
-    bars += row(vm.isOz ? "Ozon FBO" : "Склад WB РФ", visibleFbw, 0, "#2F7D55", `App.togStocksWb(${n})`, wbOpen, `Сводный остаток ${vm.isOz ? "FBO" : "FBW"}. Раскрыть структуру`);
+    const rootLabel = vm.isOz ? "Склад Ozon FBO" : filter.district === "all" ? "Склад WB РФ" : filter.district;
+    rows += row(rootLabel, visibleFbw, 0, { click: filter.district === "all" ? `App.togStocksWb(${n})` : "", open: wbOpen, color: "#2F7D55", tip: `Сводный остаток FBW: ${fmtQty(visibleFbw)} шт.` });
     if (wbOpen && vm.isOz) {
       for (const warehouse of vm.stockWhList || []) {
         const total = Object.values(vm.arts || {}).reduce((sum, item) => sum + (item.stockCols?.[warehouse] || 0), 0);
-        bars += row(warehouse, total, 1, "#83AA92", "", false, `${warehouse} · FBO`);
+        rows += row(warehouse, total, 1, { color: "#538B6A", tip: `${warehouse} · FBO` });
       }
     }
     if (wbOpen && !vm.isOz) for (const district of districtRows) {
       const dOpen = opened.districts.has(district.name) || filter.district === district.name;
-      bars += row(district.name, district.total, 1, "#538B6A", `App.togStocksDistrict(${n},'${q(district.name)}')`, dOpen, `${district.name} · раскрыть склады`);
-      if (dOpen) for (const wh of district.warehouses) {
-        bars += row(wh.warehouse, wh.total, 2, "#83AA92", "", false, `${wh.warehouse} (${district.name})`);
+      if (filter.district === "all") rows += row(district.name, district.total, 1, { click: `App.togStocksDistrict(${n},'${q(district.name)}')`, open: dOpen, color: "#538B6A", tip: `${district.name} · доля от общего итога` });
+      if (dOpen || filter.district === district.name) for (const wh of district.warehouses) {
+        rows += row(wh.warehouse, wh.total, filter.district === "all" ? 2 : 1, { color: "#538B6A", tip: `${wh.warehouse} (${district.name})` });
       }
     }
   }
   if (filter.type !== "fbw") {
-    const fbsTotal = fbs.reduce((sum, x) => sum + x.total, 0);
-    bars += row("Склады продавца · FBS", fbsTotal, 0, "#A06820", `App.togStocksFbs(${n})`, opened.fbs, "Сводный остаток на ваших складах FBS. Раскрыть склады");
-    if (opened.fbs) for (const wh of fbs) bars += row(wh.name, wh.total, 1, "#C28C4B", "", false, `FBS · ${wh.name}`);
+    rows += row("Склады продавца · FBS", fbsTotal, 0, { click: `App.togStocksFbs(${n})`, open: opened.fbs, color: "#8B4513", tip: "Сводный остаток на складах FBS" });
+    if (opened.fbs) for (const wh of fbs) rows += row(wh.name, wh.total, 1, { color: "#8B4513", tip: `FBS · ${wh.name}` });
   }
-  const total = filter.type === "fbw" ? visibleFbw : filter.type === "fbs"
-    ? fbs.reduce((sum, x) => sum + x.total, 0)
-    : visibleFbw + fbs.reduce((sum, x) => sum + x.total, 0);
-  return `<div class="filter-bar stock-structure" id="stsum${n}" style="margin:8px 0 10px;padding:10px 12px">
+  return `<div class="filter-bar stock-structure" id="stsum${n}" style="width:fit-content;max-width:min(100%,640px);box-sizing:border-box;margin:8px 0 10px;padding:10px 12px">
     <div class="sh" style="margin-bottom:6px;flex-wrap:wrap;gap:6px"><span class="st">Структура остатков · ${Math.round(total).toLocaleString("ru-RU")} шт.</span></div>
-    ${controls}<div style="display:grid;gap:2px">${bars || '<div class="em">Нет остатков по выбранным фильтрам</div>'}</div>
+    ${controls}<table class="st-structure-table" style="width:auto;max-width:100%;border-collapse:collapse;font-size:11px"><thead><tr><th style="text-align:left;padding:4px 8px;color:var(--ink3);font-size:9px">СКЛАД</th><th style="text-align:right;padding:4px 8px;color:var(--ink3);font-size:9px">ОСТАТОК</th><th style="text-align:right;padding:4px 8px;color:var(--ink3);font-size:9px">ДОЛЯ</th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="sm2" style="margin-top:5px">Доля указана от общего итога; вложенные строки входят в сумму родителя.</div>
   </div>`;
 }
 
