@@ -308,6 +308,7 @@ async function loadStocksNew(cab, onRetry) {
       supplierArticle: art,
       techSize:        byChrt?.techSize || "—",
       warehouseName:   r.warehouseName  || "",
+      warehouseId:     r.warehouseId    ?? null,
       quantity:        r.quantity       ?? 0,
       subject:         subj,
       category:        subj,

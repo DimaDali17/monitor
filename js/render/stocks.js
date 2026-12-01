@@ -37,7 +37,7 @@ export function stocksHTML(n) {
   if (!vm) return "";
   const count = Object.keys(vm.arts).length;
   const fbsWhCount = Object.keys(vm.fbsWh || {}).length;
-  const whCount = vm.whList.length + fbsWhCount;
+  const whCount = (vm.stockWhList || vm.whList).length + fbsWhCount;
   const msk = vm.mskWhs.length
     ? `<span class="sm2" style="color:var(--sgp)">МСК: ${vm.mskWhs.join(", ")}</span>`
     : "";
@@ -47,7 +47,7 @@ export function stocksHTML(n) {
 
   return `<div class="sec">
     <div class="sh">
-      <span class="st" data-tip="Итого = FBW (склады WB) + FBS (склады продавца). СГП и сырьё сюда не входят — поэтому «Итого» не совпадает с «Общий» в дефиците">Остатки FBW + FBS (без сырья и СГП)</span>
+      <span class="st" data-tip="Если WB отдаёт разбивку, Итого складывает округа, но не прибавляет к ним справочную колонку «Склад WB РФ». Если разбивки нет — берётся общий остаток. Затем добавляется FBS. СГП и сырьё сюда не входят — поэтому «Итого» не совпадает с «Общий» в дефиците">Остатки FBW + FBS (без сырья и СГП)</span>
       <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
         <span class="sm2">${count} позиций · ${whCount} складов</span>${fbsNote}${msk}
         ${stocksSizeArts(n).length ? sizeBtn("szs" + n, stocksAllOpen(n), `App.togAllSizesS(${n})`) : ""}
@@ -69,17 +69,26 @@ export function stocksTbl(n) {
   if (!vm) return '<div class="em">Нет данных</div>';
 
   const { arts, whList } = vm;
+  const stockWhList = vm.stockWhList || whList;
   const fbsCells = vm.fbsCells || {};
+  /* Справочный остаток WB РФ остаётся отдельной колонкой. Если API одновременно
+     отдаёт округи и общий остаток, общий столбец не участвует в сумме повторно. */
+  const fbwFor = (v) => {
+    const cells = Object.entries(v.stockCols || v.wh || {});
+    const kinds = v.stockColKinds || {};
+    const hasDistricts = cells.some(([w]) => kinds[w] === "district");
+    return cells.reduce((sum, [w, qy]) => sum + (hasDistricts && kinds[w] === "summary" ? 0 : qy), 0);
+  };
   /* Объединяем WB- и FBS-склады в один порядок: WB РФ всегда первый,
      затем склады с остатками (включая FBS), в конце полностью пустые. */
   const fbsWhList = Object.keys(vm.fbsWh || {});
   const whCols = [
-    ...whList.map((name) => ({ name, fbs: false, total: 0 })),
+    ...stockWhList.map((name) => ({ name, fbs: false, total: 0 })),
     ...fbsWhList.map((name) => ({ name, fbs: true, total: 0 })),
   ];
   for (const col of whCols) {
     col.total = col.fbs ? (vm.fbsWh[col.name] || 0)
-      : Object.values(arts).reduce((sum, v) => sum + (v.wh?.[col.name] || 0), 0);
+      : Object.values(arts).reduce((sum, v) => sum + ((v.stockCols || v.wh)?.[col.name] || 0), 0);
   }
   const isWbRf = (name) => /склад\s*(?:wb|вб)\s*рф|(?:wb|вб)\s*рф|wildberries\s*рф/i.test(name);
   whCols.sort((a, b) => {
@@ -100,9 +109,10 @@ export function stocksTbl(n) {
     if (fa && !v.art.toLowerCase().includes(fa) && !(v.name || "").toLowerCase().includes(fa)) continue;
     if (fz && !v.sz.toLowerCase().includes(fz)) continue;
     const g = (byArt[v.art] ||= { name: v.name, total: 0, fbw: 0, fbs: 0, wh: {}, fbsWh: {}, sizes: [] });
-    g.total += v.total; g.fbw += v.total;
+    const fbw = fbwFor(v);
+    g.total += fbw; g.fbw += fbw;
     g.sizes.push(v);
-    for (const [w, qy] of Object.entries(v.wh)) g.wh[w] = (g.wh[w] || 0) + qy;
+    for (const [w, qy] of Object.entries(v.stockCols || v.wh)) g.wh[w] = (g.wh[w] || 0) + qy;
     /* FBS для этого артикул·размера */
     const fc = fbsCells[v.art + " · " + v.sz] || {};
     for (const [w, qy] of Object.entries(fc)) { g.fbsWh[w] = (g.fbsWh[w] || 0) + qy; g.total += qy; g.fbs += qy; }
@@ -119,7 +129,7 @@ export function stocksTbl(n) {
   const whHead = whCols.map(({ name: w, fbs }) =>
     fbs
       ? `<th class="${cls(w)}" data-sort style="background:#FBE9E7;color:#8B4513" onclick="App.sortS(${n},'${q(w)}')" data-tip="FBS-склад продавца: ${esc(w)}"><span style="font-size:8px">FBS·${esc(w)}</span>${arrow(w)}</th>`
-      : `<th class="${cls(w)}" data-sort style="background:var(--bg2);color:var(--ink2)" onclick="App.sortS(${n},'${q(w)}')"><span style="font-size:8px">${esc(w.slice(0, 14))}</span>${arrow(w)}</th>`
+      : `<th class="${cls(w)}" data-sort style="background:var(--bg2);color:var(--ink2)" onclick="App.sortS(${n},'${q(w)}')"><span style="font-size:8px">${esc(w)}</span>${arrow(w)}</th>`
   ).join("");
 
   const shown = EXS[n] ? keys : keys.slice(0, LIM);
@@ -154,8 +164,9 @@ export function stocksTbl(n) {
       for (const sv of [...g.sizes].sort((x, y) => szCmp(x.sz, y.sz))) {
         const fc = fbsCells[a + " · " + sv.sz] || {};
         const szFbs = Object.values(fc).reduce((s, x) => s + x, 0);
+        const szFbw = fbwFor(sv);
         const sc = whCols.map(({ name: w, fbs }) => {
-          const qy = fbs ? (fc[w] || 0) : (sv.wh[w] || 0);
+          const qy = fbs ? (fc[w] || 0) : ((sv.stockCols || sv.wh)[w] || 0);
           return fbs
             ? `<td class="${qy === 0 ? "qx" : ""}" style="text-align:center;font-size:11px;color:#8B4513">${qy || "—"}</td>`
             : `<td class="${qy === 0 ? "qx" : qy < 10 ? "ql" : ""}" style="text-align:center;font-size:11px">${qy || "—"}</td>`;
@@ -163,11 +174,11 @@ export function stocksTbl(n) {
         let markSz = "";
         if (!vm.isOz && szFbs > 0) {
           const base = srcForSz(a, sv.sz);
-          if (szFbs > base) markSz = totalOverMark(sv.total + szFbs, sv.total, szFbs, base);
+          if (szFbs > base) markSz = totalOverMark(szFbw + szFbs, szFbw, szFbs, base);
         }
         rows += `<tr class="sz-row">
           <td style="padding-left:28px">${esc(sv.sz)}</td>
-          <td class="${qc(sv.total + szFbs, 10)}" style="text-align:center;font-weight:600${markSz ? ";color:#B3261E" : ""}">${sv.total + szFbs}${markSz}</td>${sc}
+          <td class="${qc(szFbw + szFbs, 10)}" style="text-align:center;font-weight:600${markSz ? ";color:#B3261E" : ""}">${szFbw + szFbs}${markSz}</td>${sc}
         </tr>`;
       }
     }

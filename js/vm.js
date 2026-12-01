@@ -14,12 +14,13 @@ export function buildVM(n) {
   if (!d) { VM[n] = null; return null; }
 
   const src = hasFilters(n) ? applyFilters(n, d) : d;
-  const { arts, whList, mskWhs } = aggregateStocks(src);
+  const { arts, whList, stockWhList, mskWhs } = aggregateStocks(src);
 
   VM[n] = {
     ...src,
     arts,          /* "арт · размер" → {art, sz, name, total, wh:{склад→шт}} */
     whList,        /* склады, отсортированы по суммарному остатку */
+    stockWhList,   /* колонки FBW в таблице: округа + справочные итоги */
     mskWhs,        /* московские склады */
     orderMap: buildOrderMap(src),  /* "арт · размер" → заказов за 7 дней */
   };
@@ -104,6 +105,34 @@ function aggregateStocks(d) {
   const isOz = d.isOz;
   const arts = {}, whTotals = {};
 
+  /* В новом отчёте WB warehouseName может оставаться общим («Склад WB РФ»),
+     а федеральный округ приходит в regionName. Для таблицы остатков строим
+     отдельные колонки по округам, сохраняя исходный склад для остальных блоков. */
+  const isDistrict = (value) => /(?:федеральн|ЦФО|СЗФО|ЮФО|СКФО|ПФО|УФО|СФО|ДВФО|центральн.*округ|северо-западн.*округ|южн.*округ|северо-кавказ.*округ|приволж.*округ|уральск.*округ|сибирск.*округ|дальневосточн.*округ|дальневосточный и сибирский)/i.test(String(value || ""));
+  const districtLabel = (value) => {
+    const s = String(value || "");
+    if (/центральн|ЦФО/i.test(s)) return "ЦФО";
+    if (/северо-западн|СЗФО/i.test(s)) return "СЗФО";
+    if (/северо-кавказ|СКФО/i.test(s)) return "СКФО";
+    if (/дальневосточный и сибирский/i.test(s)) return "ДФО + СФО";
+    if (/дальневосточн|ДВФО/i.test(s)) return "ДФО";
+    if (/приволж|ПФО/i.test(s)) return "ПФО";
+    if (/уральск|УФО/i.test(s)) return "УФО";
+    if (/сибирск|СФО/i.test(s)) return "СФО";
+    if (/южн|ЮФО/i.test(s)) return "ЮФО";
+    return s;
+  };
+  const columnFor = (s) => {
+    const warehouse = (s.warehouseName || "—").trim();
+    const region = (s.regionName || "").trim();
+    const district = isDistrict(region) ? region : isDistrict(warehouse) ? warehouse : "";
+    const isSgt = /сгт|сверхгабарит/i.test(warehouse);
+    if (district) return { name: `${districtLabel(district)}${isSgt ? " · СГТ" : ""}`, kind: "district" };
+    if (/склад\s*(?:wb|вб)\s*рф|(?:wb|вб)\s*рф|wildberries\s*рф/i.test(warehouse))
+      return { name: isSgt ? "Склад WB СГТ РФ" : "Склад WB РФ", kind: "summary" };
+    return { name: warehouse, kind: "warehouse" };
+  };
+
   (d.stocks || []).forEach((s) => {
     const art = (isOz ? s.item_code || s.offer_id : s.supplierArticle) || "—";
     const sz = isOz ? "—" : s.techSize || "—";
@@ -112,15 +141,44 @@ function aggregateStocks(d) {
     const name = (isOz ? s.item_name : s.subject || s.category) || "";
 
     const key = art + " · " + sz;
-    (arts[key] ||= { art, sz, name, total: 0, wh: {} });
+    (arts[key] ||= { art, sz, name, total: 0, wh: {}, stockCols: {}, stockColKinds: {} });
     arts[key].wh[wh] = (arts[key].wh[wh] || 0) + q;
     arts[key].total += q;
     whTotals[wh] = (whTotals[wh] || 0) + q;
+    if (!isOz) {
+      const col = columnFor(s);
+      arts[key].stockCols[col.name] = (arts[key].stockCols[col.name] || 0) + q;
+      arts[key].stockColKinds[col.name] = col.kind;
+    } else {
+      arts[key].stockCols[wh] = (arts[key].stockCols[wh] || 0) + q;
+      arts[key].stockColKinds[wh] = "warehouse";
+    }
   });
 
+  /* Если новый ответ содержит только округа, создаём общий справочный столбец
+     как их сумму. Если WB уже прислал общий остаток, оставляем его значение. */
+  if (!isOz) for (const v of Object.values(arts)) {
+    for (const [summary, suffix] of [["Склад WB РФ", ""], ["Склад WB СГТ РФ", " · СГТ"]]) {
+      const districts = Object.entries(v.stockCols).filter(([w]) => v.stockColKinds[w] === "district" && (suffix ? w.endsWith(suffix) : !w.endsWith(" · СГТ")));
+      if (districts.length && v.stockCols[summary] == null) {
+        v.stockCols[summary] = districts.reduce((sum, [, q]) => sum + q, 0);
+        v.stockColKinds[summary] = "summary";
+      }
+    }
+  }
+
   const whList = Object.keys(whTotals).sort((a, b) => whTotals[b] - whTotals[a]);
+  const stockWhTotals = {};
+  for (const v of Object.values(arts)) for (const [w, q] of Object.entries(v.stockCols)) stockWhTotals[w] = (stockWhTotals[w] || 0) + q;
+  const stockWhList = Object.keys(stockWhTotals).sort((a, b) => {
+    const summaryA = /^Склад WB РФ$/.test(a), summaryB = /^Склад WB РФ$/.test(b);
+    if (summaryA !== summaryB) return summaryA ? -1 : 1;
+    const sgtA = /^Склад WB СГТ РФ$/.test(a), sgtB = /^Склад WB СГТ РФ$/.test(b);
+    if (sgtA !== sgtB) return sgtA ? -1 : 1;
+    return stockWhTotals[b] - stockWhTotals[a] || a.localeCompare(b);
+  });
   const mskWhs = isOz ? [] : whList.filter((w) => MSK_RE.test(w));
-  return { arts, whList, mskWhs };
+  return { arts, whList, stockWhList, mskWhs };
 }
 
 function buildOrderMap(d) {
