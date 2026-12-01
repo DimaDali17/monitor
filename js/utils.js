@@ -9,8 +9,15 @@ export const daysAgo = (n) => iso(Date.now() - n * 864e5);
 export const fmt = (v) => Math.round(v).toLocaleString("ru") + " ₽";
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-/* для подстановки в onclick="fn('...')" */
-export const q = (s) => String(s ?? "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+/* для подстановки в onclick="fn('...')": экранируем и JS-строку, и сам атрибут.
+   Атрибуты в разметке — в двойных кавычках, поэтому «"» внутри значения рвёт
+   атрибут (а с ним и обработчик): экранируем его как &quot; — парсер вернёт
+   кавычку уже внутри строки JS, где она допустима. */
+export const q = (s) => String(s ?? "")
+  .replace(/\\/g, "\\\\")
+  .replace(/&/g, "&amp;")
+  .replace(/"/g, "&quot;")
+  .replace(/'/g, "\\'");
 
 export function dlt(pct) {
   const h = new Date().getHours();

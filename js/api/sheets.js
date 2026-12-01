@@ -298,7 +298,7 @@ export function loadExternal() {
 
       /* Недельные кривые сезонности (вкладка «Сезон»): № недели ISO → Зима/Лето */
       parseCSV(rS).forEach((row) => {
-        const wk = parseInt(row["№ недели ISO"] || row["№ недели ISO"] || "0", 10);
+        const wk = parseInt(row["№ недели ISO"] || row["№ недели"] || row["Неделя ISO"] || "0", 10);
         if (!wk) return;
         const num = (v) => parseFloat(String(v || "0").replace(",", ".")) || 0;
         sheets.seasonWk.winter[wk] = num(row["Зима"]);
