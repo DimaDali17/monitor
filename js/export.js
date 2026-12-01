@@ -58,9 +58,9 @@ function readTable(table) {
 }
 
 /* Находит ближайшую к кнопке таблицу и выгружает её */
-export async function exportBlock(btn, sheetName, fileBase) {
+export async function exportBlock(btn, sheetName, fileBase, tableOverride = null) {
   const sec = btn.closest(".sec");
-  const table = sec ? sec.querySelector("table") : null;
+  const table = tableOverride || (sec ? (fileBase === "ostatki" ? sec.querySelector(".sw table") : sec.querySelector("table")) : null);
   if (!table) { alert("Таблица не найдена"); return; }
 
   const label = btn.innerHTML;

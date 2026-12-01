@@ -19,7 +19,7 @@ import { loadOZ } from "./api/ozon.js";
 import { renderCabinet, repaintStocks, repaintDeficit, repaintFbsStocks } from "./render/cabinet.js";
 import { renderConso, logConso } from "./render/conso.js";
 import { multiSizeArts, allSizesOpen } from "./render/deficit.js";
-import { stocksSizeArts, stocksAllOpen, fbsSizeArts, fbsAllOpen } from "./render/stocks.js";
+import { stocksSizeArts, stocksAllOpen, fbsSizeArts, fbsAllOpen, stocksTbl } from "./render/stocks.js";
 import { consoSizeArts } from "./render/conso.js";
 import { fpInput, faInput, fgInput } from "./render/filters.js";
 import { esc } from "./utils.js";
@@ -170,6 +170,11 @@ const App = {
   sortProfit(n, key) { sortProfit(n, key); renderCabinet(n); },
   fpInput, faInput, fgInput,
   exportXlsx: exportBlock,
+  exportStocks(btn, n) {
+    const holder = document.createElement("div");
+    holder.innerHTML = stocksTbl(n, { exportAll: true });
+    return exportBlock(btn, "Остатки", "ostatki", holder.querySelector("table"));
+  },
 
   /* график */
   setChartMode(n, m) { CM[n] = m; renderCabinet(n); },

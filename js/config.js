@@ -1,5 +1,5 @@
 /* ── Версия ── */
-export const VERSION = "2026-12-01 stock-regions-4";
+export const VERSION = "2026-12-01 stock-xlsx-full-1";
 
 /* ── Воркер ──
    Единственный адрес, который нужно здесь править. Дашборд лежит на

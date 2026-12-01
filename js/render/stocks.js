@@ -52,7 +52,7 @@ export function stocksHTML(n) {
       <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
         <span class="sm2">${count} позиций · ${whCount} складов</span>${fbsNote}${msk}
         ${stocksSizeArts(n).length ? sizeBtn("szs" + n, stocksAllOpen(n), `App.togAllSizesS(${n})`) : ""}
-        <button class="b" style="padding:3px 9px;font-size:10px" onclick="App.exportXlsx(this,'Остатки','ostatki')" data-tip="Скачать в Excel — как на экране">⤓ Excel</button>
+        <button class="b" style="padding:3px 9px;font-size:10px" onclick="App.exportStocks(this,${n})" data-tip="Скачать полную таблицу остатков со всеми артикулами и размерами">⤓ Excel</button>
       </span>
     </div>
     ${stocksStructureHTML(n)}
@@ -137,7 +137,7 @@ function totalOverMark(itogo, fbw, fbs, base) {
   return ` <span style="color:#B3261E;font-weight:700;cursor:help" data-tip="Итого FBW+FBS (${fbw} + ${fbs} = ${itogo}) больше общего остатка из дефицита FBW+СГП+Сырьё (${fbw} + ${base} = ${fbw + base}): FBS (${fbs}) больше, чем СГП+Сырьё (${base}) — возможно, остаток FBS на WB завышен">❗</span>`;
 }
 
-export function stocksTbl(n) {
+export function stocksTbl(n, { exportAll = false } = {}) {
   const vm = VM[n];
   if (!vm) return '<div class="em">Нет данных</div>';
 
@@ -202,12 +202,12 @@ export function stocksTbl(n) {
       : `<th class="${cls(w)}" data-sort style="background:var(--bg2);color:var(--ink2)" onclick="App.sortS(${n},'${q(w)}')" data-tip="FBW-склад ${esc(w)} · ${esc(district)}"><span style="font-size:8px">${esc(w)} <span style="color:var(--ink3)">(${esc(district)})</span></span>${arrow(w)}</th>`
   ).join("");
 
-  const shown = EXS[n] ? keys : keys.slice(0, LIM);
+  const shown = exportAll || EXS[n] ? keys : keys.slice(0, LIM);
   let rows = "";
 
   for (const a of shown) {
     const g = byArt[a];
-    const open = OA[n].has(a);
+    const open = exportAll || OA[n].has(a);
     const hasSizes = g.sizes.length > 1;
     const tog = hasSizes ? `<span class="tog">${open ? "▼" : "▶"}</span>` : '<span class="tog"> </span>';
 
