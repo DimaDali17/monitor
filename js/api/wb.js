@@ -7,20 +7,9 @@ import { cacheGet, cacheSet } from "./cache.js";
 /* ══════════════════════════════════════════════════════════
    Почему раньше сыпался 429 — см. v4. Здесь только новое:
 
-   v5: Стоки теперь через Analytics API
-   GET /api/v1/supplier/stocks — отключён WB 14 июля 2026.
-   Новый: POST /api/analytics/v1/stocks-report/wb-warehouses
-   Домен: seller-analytics-api.wildberries.ru
-   Токен: категория «Аналитика» (WB_ANAL_KEY_1/2 в секретах воркера)
-   Лимит: 1 запрос / 20 секунд
-
-   Поля ответа нового API:
-     nmId, chrtId, warehouseId, warehouseName,
-     regionName, quantity, inWayToClient, inWayFromClient
-
-   Нет supplierArticle и techSize — берём из карточек товаров:
-   POST /content/v2/get/cards/list (content-api.wildberries.ru)
-   Строим кэш nmId_chrtId → { supplierArticle, techSize, subject }
+   Остатки FBW загружаются из отчёта warehouse_remains: WB добавляет
+   туда округа и ПФЦ. Создание отчёта асинхронное, нужен Analytics token.
+   Остатки FBS по-прежнему берутся отдельно из Marketplace API.
    ══════════════════════════════════════════════════════════ */
 
 /* Очередь запросов (один за раз, пауза WB_GAP между ними) */
@@ -93,6 +82,9 @@ async function attempt(method, url, body, cab, force, onRetry) {
     const empty = res && res.ok && (!txt || !txt.trim());
     const rateLimited = res && res.status === 429;
     const serverErr = res && res.status >= 500;
+
+    /* WB отвечает 204 на пустой готовый отчёт. */
+    if (res && res.status === 204) return null;
 
     if (res && res.ok && !empty) {
       try { return JSON.parse(txt); }
@@ -262,64 +254,102 @@ function buildFallbackFromOrders(cab, orders) {
   if (n) console.log(`Кабинет ${cab}: из заказов добрано ${n} артикулов`);
 }
 
-/* ══════════ Загрузка остатков через новый Analytics API ══════════ */
+/* ══════════ Остатки FBW из актуального отчёта WB ══════════
+   Старый stocks-report/wb-warehouses отдаёт только сводный «Склад WB РФ».
+   Новая разбивка по округам и ПФЦ живёт в асинхронном warehouse_remains.
+   В ответе отчёта каждая строка уже содержит артикул, размер и массив складов. */
 
-const ANAL_URL = "https://seller-analytics-api.wildberries.ru/api/analytics/v1/stocks-report/wb-warehouses";
-/* Паузу между страницами отдельно НЕ ставим: enqueue уже держит WB_GAP
-   между любыми двумя запросами. Свой sleep поверх неё удваивал ожидание. */
+const STOCK_REPORT_URL = "https://seller-analytics-api.wildberries.ru/api/v1/warehouse_remains";
+const STOCK_REPORT_CACHE = (cab) => `wb${cab}:stocks_report_v1`;
+const STOCK_REPORT_REQUESTED = (cab) => `ef_wb_stock_report_requested_${cab}`;
+const STOCK_REPORT_DOWNLOADED = (cab) => `ef_wb_stock_report_downloaded_${cab}`;
+const STOCK_REPORT_MIN_CREATE_GAP = 60 * 1000;
+const STOCK_REPORT_MIN_DOWNLOAD_GAP = 60 * 1000;
+const stockReportInflight = {};
 
 async function loadStocksNew(cab, onRetry) {
-  let all = [], offset = 0;
+  if (stockReportInflight[cab]) return stockReportInflight[cab];
+  stockReportInflight[cab] = loadWarehouseRemains(cab, onRetry)
+    .finally(() => { delete stockReportInflight[cab]; });
+  return stockReportInflight[cab];
+}
 
-  for (let page = 0; page < 50; page++) {
-    let data;
-    try {
-      data = await wbPost(ANAL_URL, { limit: 1000, offset }, cab, onRetry);
-    } catch (e) {
-      throw new Error("Остатки (Analytics API): " + e.message);
+async function loadWarehouseRemains(cab, onRetry) {
+  const cachedReport = cacheGet(STOCK_REPORT_CACHE(cab));
+  let lastRequested = 0;
+  try { lastRequested = Number(localStorage.getItem(STOCK_REPORT_REQUESTED(cab)) || 0); } catch {}
+  /* Даже при принудительном обновлении не бьём лимит создания задания WB.
+     Если свежий отчёт уже есть, сразу показываем его. */
+  if (cachedReport && Date.now() - lastRequested < STOCK_REPORT_MIN_CREATE_GAP) return cachedReport;
+
+  try {
+    if (lastRequested && Date.now() - lastRequested < STOCK_REPORT_MIN_CREATE_GAP) {
+      await sleep(STOCK_REPORT_MIN_CREATE_GAP - (Date.now() - lastRequested));
+    }
+    const createUrl = `${STOCK_REPORT_URL}?locale=ru&groupBySa=true&groupBySize=true&filterVolume=0&filterPics=0`;
+    try { localStorage.setItem(STOCK_REPORT_REQUESTED(cab), String(Date.now())); } catch {}
+    let task = await wbGet(createUrl, cab, false, onRetry, 0);
+    let taskId = task?.data?.taskId || task?.data?.id || task?.taskId || task?.id;
+    if (!taskId) throw new Error("WB не вернул ID задания отчёта по остаткам");
+
+    let status = "";
+    for (let attemptNo = 0; attemptNo < 18; attemptNo++) {
+      const state = await wbGet(`${STOCK_REPORT_URL}/tasks/${encodeURIComponent(taskId)}/status`, cab, false, onRetry, 5000);
+      status = String(state?.data?.status || state?.status || "").toLowerCase();
+      if (["done", "completed", "success"].includes(status)) break;
+      if (["canceled", "cancelled", "purged", "failed", "error"].includes(status))
+        throw new Error(`WB завершил формирование отчёта со статусом «${status}»`);
+      if (attemptNo === 17) throw new Error(`WB не подготовил отчёт по остаткам за 90 секунд (статус: ${status || "неизвестен"})`);
+      await sleep(5000);
     }
 
-    /* Реальная структура ответа: { data: { items: [...] } } */
-    const rows = Array.isArray(data) ? data
-               : (data?.data?.items || data?.data?.stocks || data?.items
-               || data?.stocks || data?.report || data?.data || data?.result || []);
-    if (!Array.isArray(rows)) {
-      throw new Error("не разобрал ответ Analytics API: " + JSON.stringify(data).slice(0, 200));
-    }
-    all = all.concat(rows);
-    if (rows.length < 1000) break;
-    offset += 1000;
+    let lastDownloaded = 0;
+    try { lastDownloaded = Number(localStorage.getItem(STOCK_REPORT_DOWNLOADED(cab)) || 0); } catch {}
+    const downloadWait = STOCK_REPORT_MIN_DOWNLOAD_GAP - (Date.now() - lastDownloaded);
+    if (lastDownloaded && downloadWait > 0) await sleep(downloadWait);
+    try { localStorage.setItem(STOCK_REPORT_DOWNLOADED(cab), String(Date.now())); } catch {}
+    const report = await wbGet(`${STOCK_REPORT_URL}/tasks/${encodeURIComponent(taskId)}/download`, cab, false, onRetry, 0);
+    const rows = Array.isArray(report) ? report
+      : (report?.data?.items || report?.data?.rows || report?.data || report?.items || report?.rows || report?.result || []);
+    if (!Array.isArray(rows)) throw new Error("WB вернул неизвестный формат отчёта по остаткам");
+
+    const cards = cardsOf(cab);
+    const mapped = [];
+    let unknown = 0;
+    rows.forEach((r) => {
+      const nm = String(r.nmId || r.nmID || 0);
+      const byNm = cards.byNm[nm];
+      const art = r.vendorCode || r.supplierArticle || byNm?.supplierArticle || nm;
+      const subject = r.subjectName || r.subject || byNm?.subject || "";
+      if (!r.vendorCode && !r.supplierArticle && !byNm?.supplierArticle) unknown++;
+      const whs = Array.isArray(r.warehouses) ? r.warehouses : [];
+      /* Отчёт включает сводные и транзитные строки. Для таблицы остатков
+         нужны реальные склады; «Склад WB РФ» и СГТ оставляем как справочные. */
+      const physical = whs.filter((w) => {
+        const name = String(w.warehouseName || "").trim();
+        return name && !/^(?:всего находится на складах|в пути до получателей|в пути возвраты на склад wb)$/i.test(name);
+      });
+      const cells = physical.length ? physical : [{ warehouseName: "Склад WB РФ", quantity: 0 }];
+      for (const w of cells) mapped.push({
+        supplierArticle: art,
+        techSize: r.techSize || "—",
+        warehouseName: String(w.warehouseName || ""),
+        warehouseId: null,
+        quantity: Number(w.quantity || 0),
+        subject,
+        category: subject,
+        inWayToClient: 0,
+        inWayFromClient: 0,
+        regionName: "",
+      });
+    });
+
+    if (unknown) console.warn(`Кабинет ${cab}: ${unknown} строк отчёта без артикула продавца`);
+    cacheSet(STOCK_REPORT_CACHE(cab), mapped);
+    return mapped;
+  } catch (e) {
+    throw new Error("Остатки (отчёт WB): " + e.message);
   }
-
-  const cards = cardsOf(cab);
-  let unknown = 0;
-
-  const mapped = all.map((r) => {
-    const nm   = String(r.nmId   || r.nmID   || 0);
-    const chrt = String(r.chrtId || r.chrtID || 0);
-    /* chrtId точнее: он про конкретный размер. nmId — только про товар. */
-    const byChrt = cards.byChrt[chrt];
-    const byNm   = cards.byNm[nm];
-    const art    = byChrt?.supplierArticle || byNm?.supplierArticle || nm;
-    const subj   = byChrt?.subject || byNm?.subject || "";
-    if (!byChrt?.supplierArticle && !byNm?.supplierArticle) unknown++;
-
-    return {
-      supplierArticle: art,
-      techSize:        byChrt?.techSize || "—",
-      warehouseName:   r.warehouseName  || "",
-      warehouseId:     r.warehouseId    ?? null,
-      quantity:        r.quantity       ?? 0,
-      subject:         subj,
-      category:        subj,
-      inWayToClient:   r.inWayToClient  ?? 0,
-      inWayFromClient: r.inWayFromClient ?? 0,
-      regionName:      r.regionName     || "",
-    };
-  });
-
-  if (unknown) console.warn(`Кабинет ${cab}: ${unknown} позиций без карточки — показаны как nmId`);
-  return mapped;
 }
 
 /* ══════════ Остатки FBS (склад продавца) ══════════
@@ -480,7 +510,7 @@ export async function loadWB(n, { force = false, onRetry } = {}) {
   buildFallbackFromOrders(n, all);
 
   /* Остатки — новый Analytics API */
-  const stk = await cached(`wb${n}:stocks`, force,
+  const stk = await cached(`wb${n}:stocks_regions_2`, force,
     () => loadStocksNew(n, onRetry));
 
   /* Остатки FBS (склад продавца) — best-effort, справочно.

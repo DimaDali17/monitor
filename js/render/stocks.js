@@ -76,8 +76,13 @@ export function stocksTbl(n) {
   const fbwFor = (v) => {
     const cells = Object.entries(v.stockCols || v.wh || {});
     const kinds = v.stockColKinds || {};
-    const hasDistricts = cells.some(([w]) => kinds[w] === "district");
-    return cells.reduce((sum, [w, qy]) => sum + (hasDistricts && kinds[w] === "summary" ? 0 : qy), 0);
+    const hasMgtDistricts = cells.some(([w]) => kinds[w] === "district" && !w.endsWith(" · СГТ"));
+    const hasSgtDistricts = cells.some(([w]) => kinds[w] === "district" && w.endsWith(" · СГТ"));
+    return cells.reduce((sum, [w, qy]) => {
+      if (kinds[w] !== "summary") return sum + qy;
+      const isSgt = /сгт/i.test(w);
+      return sum + ((isSgt ? hasSgtDistricts : hasMgtDistricts) ? 0 : qy);
+    }, 0);
   };
   /* Объединяем WB- и FBS-склады в один порядок: WB РФ всегда первый,
      затем склады с остатками (включая FBS), в конце полностью пустые. */
@@ -90,7 +95,7 @@ export function stocksTbl(n) {
     col.total = col.fbs ? (vm.fbsWh[col.name] || 0)
       : Object.values(arts).reduce((sum, v) => sum + ((v.stockCols || v.wh)?.[col.name] || 0), 0);
   }
-  const isWbRf = (name) => /склад\s*(?:wb|вб)\s*рф|(?:wb|вб)\s*рф|wildberries\s*рф/i.test(name);
+  const isWbRf = (name) => /^склад\s*(?:wb|вб)\s*рф$/i.test(name.trim()) || /^склад\s*(?:wb|вб)\s*сгт\s*рф$/i.test(name.trim());
   whCols.sort((a, b) => {
     const aMain = !a.fbs && isWbRf(a.name), bMain = !b.fbs && isWbRf(b.name);
     if (aMain !== bMain) return aMain ? -1 : 1;

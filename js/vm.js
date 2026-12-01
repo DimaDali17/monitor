@@ -105,17 +105,16 @@ function aggregateStocks(d) {
   const isOz = d.isOz;
   const arts = {}, whTotals = {};
 
-  /* В новом отчёте WB warehouseName может оставаться общим («Склад WB РФ»),
-     а федеральный округ приходит в regionName. Для таблицы остатков строим
-     отдельные колонки по округам, сохраняя исходный склад для остальных блоков. */
-  const isDistrict = (value) => /(?:федеральн|ЦФО|СЗФО|ЮФО|СКФО|ПФО|УФО|СФО|ДВФО|центральн.*округ|северо-западн.*округ|южн.*округ|северо-кавказ.*округ|приволж.*округ|уральск.*округ|сибирск.*округ|дальневосточн.*округ|дальневосточный и сибирский)/i.test(String(value || ""));
+  /* В warehouse_remains округ уже включён в warehouseName. */
+  const districtCode = /(?:^|[^а-яё])(?:ЦФО|СЗФО|ЮФО|СКФО|ПФО|УФО|СФО|ДФО|ДВФО)(?:$|[^а-яё])/i;
+  const isDistrict = (value) => /федеральн|центральн.*округ|северо-западн.*округ|южн.*округ|северо-кавказ.*округ|приволж.*округ|уральск.*округ|сибирск.*округ|дальневосточн.*округ|дальневосточный и сибирский/i.test(String(value || "")) || districtCode.test(String(value || ""));
   const districtLabel = (value) => {
     const s = String(value || "");
     if (/центральн|ЦФО/i.test(s)) return "ЦФО";
     if (/северо-западн|СЗФО/i.test(s)) return "СЗФО";
     if (/северо-кавказ|СКФО/i.test(s)) return "СКФО";
     if (/дальневосточный и сибирский/i.test(s)) return "ДФО + СФО";
-    if (/дальневосточн|ДВФО/i.test(s)) return "ДФО";
+    if (/дальневосточн|(?:^|[^а-яё])(?:ДФО|ДВФО)(?:$|[^а-яё])/i.test(s)) return "ДФО";
     if (/приволж|ПФО/i.test(s)) return "ПФО";
     if (/уральск|УФО/i.test(s)) return "УФО";
     if (/сибирск|СФО/i.test(s)) return "СФО";
@@ -143,7 +142,6 @@ function aggregateStocks(d) {
     const key = art + " · " + sz;
     (arts[key] ||= { art, sz, name, total: 0, wh: {}, stockCols: {}, stockColKinds: {} });
     arts[key].wh[wh] = (arts[key].wh[wh] || 0) + q;
-    arts[key].total += q;
     whTotals[wh] = (whTotals[wh] || 0) + q;
     if (!isOz) {
       const col = columnFor(s);
@@ -152,6 +150,7 @@ function aggregateStocks(d) {
     } else {
       arts[key].stockCols[wh] = (arts[key].stockCols[wh] || 0) + q;
       arts[key].stockColKinds[wh] = "warehouse";
+      arts[key].total += q;
     }
   });
 
@@ -165,6 +164,13 @@ function aggregateStocks(d) {
         v.stockColKinds[summary] = "summary";
       }
     }
+    const hasMgtDistricts = Object.entries(v.stockColKinds).some(([w, kind]) => kind === "district" && !w.endsWith(" · СГТ"));
+    const hasSgtDistricts = Object.entries(v.stockColKinds).some(([w, kind]) => kind === "district" && w.endsWith(" · СГТ"));
+    v.total = Object.entries(v.stockCols).reduce((sum, [w, q]) => {
+      if (v.stockColKinds[w] !== "summary") return sum + q;
+      const isSgt = /сгт/i.test(w);
+      return sum + ((isSgt ? hasSgtDistricts : hasMgtDistricts) ? 0 : q);
+    }, 0);
   }
 
   const whList = Object.keys(whTotals).sort((a, b) => whTotals[b] - whTotals[a]);
