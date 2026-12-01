@@ -2,7 +2,7 @@ import { VERSION } from "./config.js";
 import { setChartWx } from "./render/chart.js";
 import {
   D, VM, EXP, EXS, EXFS, EXD, EXA, DRW, OA, OAD, OAF, OAC, SS, DS, FSS, FA, FP,
-  CM, CV, CP, GB, DV, CD, FG, OFM, CONSO, cabName,
+  CM, CV, CP, GB, DV, CD, FG, OFM, CONSO, cabName, STF, STO,
 } from "./state.js";
 import { L1, L2, L3 } from "./logos.js";
 import { loadPass, login, logout as dropPass } from "./api/auth.js";
@@ -263,6 +263,24 @@ const App = {
     repaintStocks(n);
   },
   togExS(n) { EXS[n] = !EXS[n]; repaintStocks(n); },
+  setStocksType(n, type) {
+    STF[n].type = ["all", "fbw", "fbs"].includes(type) ? type : "all";
+    repaintStocks(n);
+  },
+  setStocksDistrict(n, district) {
+    STF[n].district = district === "all" ? "all" : district;
+    if (district !== "all") {
+      STO[n].wb = true;
+      STO[n].districts.add(district);
+    }
+    repaintStocks(n);
+  },
+  togStocksWb(n) { STO[n].wb = !STO[n].wb; repaintStocks(n); },
+  togStocksFbs(n) { STO[n].fbs = !STO[n].fbs; repaintStocks(n); },
+  togStocksDistrict(n, district) {
+    STO[n].districts.has(district) ? STO[n].districts.delete(district) : STO[n].districts.add(district);
+    repaintStocks(n);
+  },
 
   /* остатки по FBS — точечная перерисовка (сортировка по любому заголовку) */
   sortFS(n, c) {

@@ -6,7 +6,7 @@ import { alertsHTML } from "./alerts.js";
 import { metricsHTML } from "./metrics.js";
 import { chartHTML } from "./chart.js";
 import { ordersHTML } from "./orders.js";
-import { stocksHTML, stocksTbl, fbsStocksHTML, fbsStocksTbl, sizeBtn, stocksAllOpen, fbsAllOpen } from "./stocks.js";
+import { stocksHTML, stocksStructureHTML, stocksTbl, fbsStocksHTML, fbsStocksTbl, sizeBtn, stocksAllOpen, fbsAllOpen } from "./stocks.js";
 import { deficitHTML, defTbl, rawModeTog } from "./deficit.js";
 import { issuesHTML } from "./issues.js";
 import { returnsHTML } from "./returns.js";
@@ -62,6 +62,8 @@ export function repaintStocks(n) {
   scopeFor(n);
   const el = document.getElementById("stbl" + n);
   if (el && VM[n]) el.innerHTML = stocksTbl(n);
+  const summary = document.getElementById("stsum" + n);
+  if (summary && VM[n]) summary.outerHTML = stocksStructureHTML(n);
   const b = document.getElementById("szs" + n);   /* подпись кнопки «Все размеры» */
   if (b) b.outerHTML = sizeBtn("szs" + n, stocksAllOpen(n), `App.togAllSizesS(${n})`);
 }

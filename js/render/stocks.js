@@ -1,4 +1,5 @@
-import { VM, SS, FSS, FS, FSZ, OA, OAF, EXS, EXFS, FA } from "../state.js";
+import { VM, SS, FSS, FS, FSZ, OA, OAF, EXS, EXFS, FA, STF, STO } from "../state.js";
+import { stockFbW } from "../vm.js";
 import { LIM } from "../config.js";
 import { esc, q, szCmp, normSz } from "../utils.js";
 import { getStocksForArt, getStocksForSz, dedupRawTotal, rawPoolForSz } from "../api/sheets.js";
@@ -37,7 +38,7 @@ export function stocksHTML(n) {
   if (!vm) return "";
   const count = Object.keys(vm.arts).length;
   const fbsWhCount = Object.keys(vm.fbsWh || {}).length;
-  const whCount = (vm.stockWhList || vm.whList).length + fbsWhCount;
+  const whCount = (vm.stockWhList || []).length + fbsWhCount;
   const msk = vm.mskWhs.length
     ? `<span class="sm2" style="color:var(--sgp)">МСК: ${vm.mskWhs.join(", ")}</span>`
     : "";
@@ -47,14 +48,82 @@ export function stocksHTML(n) {
 
   return `<div class="sec">
     <div class="sh">
-      <span class="st" data-tip="Если WB отдаёт разбивку, Итого складывает округа, но не прибавляет к ним справочную колонку «Склад WB РФ». Если разбивки нет — берётся общий остаток. Затем добавляется FBS. СГП и сырьё сюда не входят — поэтому «Итого» не совпадает с «Общий» в дефиците">Остатки FBW + FBS (без сырья и СГП)</span>
+      <span class="st" data-tip="Сначала показываем сводный FBW и FBS. Распределение раскрывается по округам и складам. В итогах учитывается один уровень, без сложения округа со складами внутри него. СГП и сырьё сюда не входят.">Остатки FBW + FBS (без сырья и СГП)</span>
       <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
         <span class="sm2">${count} позиций · ${whCount} складов</span>${fbsNote}${msk}
         ${stocksSizeArts(n).length ? sizeBtn("szs" + n, stocksAllOpen(n), `App.togAllSizesS(${n})`) : ""}
         <button class="b" style="padding:3px 9px;font-size:10px" onclick="App.exportXlsx(this,'Остатки','ostatki')" data-tip="Скачать в Excel — как на экране">⤓ Excel</button>
       </span>
     </div>
+    ${stocksStructureHTML(n)}
     <div class="sw" id="stbl${n}">${stocksTbl(n)}</div>
+  </div>`;
+}
+
+const pct = (v, max) => Math.max(2, Math.round(Math.abs(v) / Math.max(1, max) * 100));
+const stockFbwByDistrict = (v, district) => {
+  const cells = Object.entries(v.stockCols || v.wh || {});
+  const kinds = v.stockColKinds || {};
+  const districts = cells.filter(([name]) => kinds[name] === "district" && name.replace(/ · СГТ$/, "") === district);
+  if (districts.length) return districts.reduce((sum, [, qty]) => sum + qty, 0);
+  return cells.reduce((sum, [name, qty]) => kinds[name] === "warehouse" && (v.stockColDistricts || {})[name] === district ? sum + qty : sum, 0);
+};
+
+/* Компактная иерархия: FBW РФ → округ → физический склад; FBS показывается отдельно. */
+export function stocksStructureHTML(n) {
+  const vm = VM[n];
+  if (!vm) return "";
+  const filter = STF[n];
+  const opened = STO[n];
+  const typeBtn = (key, label) => `<button class="${filter.type === key ? "on" : ""}" onclick="App.setStocksType(${n},'${key}')">${label}</button>`;
+  const districts = vm.stockDistrictList || [];
+  const regionBtn = (key, label) => `<button class="${filter.district === key ? "on" : ""}" onclick="App.setStocksDistrict(${n},'${q(key)}')">${label}</button>`;
+  const controls = `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+    <span class="ctog">${typeBtn("all", "Все")}${typeBtn("fbw", vm.isOz ? "FBO" : "FBW")}${typeBtn("fbs", "FBS")}</span>
+    ${!vm.isOz && filter.type !== "fbs" && districts.length ? `<span class="ctog"><button class="${filter.district === "all" ? "on" : ""}" onclick="App.setStocksDistrict(${n},'all')">Все округа</button>${districts.map((d) => regionBtn(d.name, d.name)).join("")}</span>` : ""}
+  </div>`;
+
+  const fbwTotal = vm.stockStructure?.fbw || 0;
+  const districtRows = districts.filter((d) => filter.district === "all" || d.name === filter.district);
+  const visibleFbw = filter.district === "all" ? fbwTotal : (districtRows[0]?.total || 0);
+  const fbs = filter.type === "fbw" ? [] : (vm.stockStructure?.fbs || []);
+  const max = Math.max(visibleFbw, ...fbs.map((x) => x.total), ...districtRows.map((x) => x.total), 1);
+  const row = (label, value, depth, color, onClick = "", open = false, tip = "") => `<div ${onClick ? `onclick="${onClick}"` : ""} title="${esc(tip || label)}" style="display:grid;grid-template-columns:minmax(125px,36%) 1fr minmax(50px,auto);align-items:center;gap:8px;min-height:22px;font-size:11px;${onClick ? "cursor:pointer" : ""}">
+    <div style="padding-left:${depth * 14}px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink2)">${onClick ? `<span style="display:inline-block;width:12px;color:var(--ink3)">${open ? "▼" : "▶"}</span>` : `<span style="display:inline-block;width:12px"></span>`}${esc(label)}</div>
+    <div style="background:var(--bg3);border-radius:4px;height:10px"><div style="width:${pct(value,max)}%;height:100%;background:${color};border-radius:4px"></div></div>
+    <div style="text-align:right;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums">${Math.round(value).toLocaleString("ru-RU")} шт.</div>
+  </div>`;
+
+  const showWb = filter.type !== "fbs";
+  const wbOpen = opened.wb || filter.district !== "all";
+  let bars = "";
+  if (showWb) {
+    bars += row(vm.isOz ? "Ozon FBO" : "Склад WB РФ", visibleFbw, 0, "#2F7D55", `App.togStocksWb(${n})`, wbOpen, `Сводный остаток ${vm.isOz ? "FBO" : "FBW"}. Раскрыть структуру`);
+    if (wbOpen && vm.isOz) {
+      for (const warehouse of vm.stockWhList || []) {
+        const total = Object.values(vm.arts || {}).reduce((sum, item) => sum + (item.stockCols?.[warehouse] || 0), 0);
+        bars += row(warehouse, total, 1, "#83AA92", "", false, `${warehouse} · FBO`);
+      }
+    }
+    if (wbOpen && !vm.isOz) for (const district of districtRows) {
+      const dOpen = opened.districts.has(district.name) || filter.district === district.name;
+      bars += row(district.name, district.total, 1, "#538B6A", `App.togStocksDistrict(${n},'${q(district.name)}')`, dOpen, `${district.name} · раскрыть склады`);
+      if (dOpen) for (const wh of district.warehouses) {
+        bars += row(wh.warehouse, wh.total, 2, "#83AA92", "", false, `${wh.warehouse} (${district.name})`);
+      }
+    }
+  }
+  if (filter.type !== "fbw") {
+    const fbsTotal = fbs.reduce((sum, x) => sum + x.total, 0);
+    bars += row("Склады продавца · FBS", fbsTotal, 0, "#A06820", `App.togStocksFbs(${n})`, opened.fbs, "Сводный остаток на ваших складах FBS. Раскрыть склады");
+    if (opened.fbs) for (const wh of fbs) bars += row(wh.name, wh.total, 1, "#C28C4B", "", false, `FBS · ${wh.name}`);
+  }
+  const total = filter.type === "fbw" ? visibleFbw : filter.type === "fbs"
+    ? fbs.reduce((sum, x) => sum + x.total, 0)
+    : visibleFbw + fbs.reduce((sum, x) => sum + x.total, 0);
+  return `<div class="filter-bar stock-structure" id="stsum${n}" style="margin:8px 0 10px;padding:10px 12px">
+    <div class="sh" style="margin-bottom:6px;flex-wrap:wrap;gap:6px"><span class="st">Структура остатков · ${Math.round(total).toLocaleString("ru-RU")} шт.</span></div>
+    ${controls}<div style="display:grid;gap:2px">${bars || '<div class="em">Нет остатков по выбранным фильтрам</div>'}</div>
   </div>`;
 }
 
@@ -71,36 +140,27 @@ export function stocksTbl(n) {
   const { arts, whList } = vm;
   const stockWhList = vm.stockWhList || whList;
   const fbsCells = vm.fbsCells || {};
-  /* Справочный остаток WB РФ остаётся отдельной колонкой. Если API одновременно
-     отдаёт округи и общий остаток, общий столбец не участвует в сумме повторно. */
-  const fbwFor = (v) => {
-    const cells = Object.entries(v.stockCols || v.wh || {});
-    const kinds = v.stockColKinds || {};
-    const hasMgtDistricts = cells.some(([w]) => kinds[w] === "district" && !w.endsWith(" · СГТ"));
-    const hasSgtDistricts = cells.some(([w]) => kinds[w] === "district" && w.endsWith(" · СГТ"));
-    return cells.reduce((sum, [w, qy]) => {
-      if (kinds[w] !== "summary") return sum + qy;
-      const isSgt = /сгт/i.test(w);
-      return sum + ((isSgt ? hasSgtDistricts : hasMgtDistricts) ? 0 : qy);
-    }, 0);
-  };
-  /* Объединяем WB- и FBS-склады в один порядок: WB РФ всегда первый,
-     затем склады с остатками (включая FBS), в конце полностью пустые. */
-  const fbsWhList = Object.keys(vm.fbsWh || {});
+  const filter = STF[n];
+  const fbwFor = stockFbW;
+  /* В широкой таблице оставляем только физические склады. Округа и «Склад WB РФ»
+     находятся выше в иерархической сводке и не дублируют строки/колонки. */
+  const fbsWhList = Object.keys(vm.fbsWh || {}).sort((a, b) => (vm.fbsWh[b] || 0) - (vm.fbsWh[a] || 0) || a.localeCompare(b));
+  const selectedDistrict = filter.district;
+  const physicalWb = stockWhList.filter((name) => selectedDistrict === "all" || Object.values(arts).some((v) =>
+    v.stockColKinds?.[name] === "warehouse" && v.stockColDistricts?.[name] === selectedDistrict));
+  const visibleWb = filter.type === "fbs" ? [] : physicalWb;
+  const visibleFbs = filter.type === "fbw" ? [] : fbsWhList;
   const whCols = [
-    ...stockWhList.map((name) => ({ name, fbs: false, total: 0 })),
-    ...fbsWhList.map((name) => ({ name, fbs: true, total: 0 })),
+    ...visibleWb.map((name) => ({ name, fbs: false, total: 0, district: "" })),
+    ...visibleFbs.map((name) => ({ name, fbs: true, total: 0, district: "" })),
   ];
   for (const col of whCols) {
     col.total = col.fbs ? (vm.fbsWh[col.name] || 0)
       : Object.values(arts).reduce((sum, v) => sum + ((v.stockCols || v.wh)?.[col.name] || 0), 0);
+    if (!col.fbs) col.district = vm.isOz ? "FBO" : Object.values(arts).map((v) => v.stockColDistricts?.[col.name]).find(Boolean) || "Округ не указан";
   }
-  const isWbRf = (name) => /^склад\s*(?:wb|вб)\s*рф$/i.test(name.trim()) || /^склад\s*(?:wb|вб)\s*сгт\s*рф$/i.test(name.trim());
   whCols.sort((a, b) => {
-    const aMain = !a.fbs && isWbRf(a.name), bMain = !b.fbs && isWbRf(b.name);
-    if (aMain !== bMain) return aMain ? -1 : 1;
-    const aHas = a.total > 0, bHas = b.total > 0;
-    if (aHas !== bHas) return aHas ? -1 : 1;
+    if (a.fbs !== b.fbs) return a.fbs ? 1 : -1;
     return b.total - a.total || a.name.localeCompare(b.name);
   });
 
@@ -114,16 +174,17 @@ export function stocksTbl(n) {
     if (fa && !v.art.toLowerCase().includes(fa) && !(v.name || "").toLowerCase().includes(fa)) continue;
     if (fz && !v.sz.toLowerCase().includes(fz)) continue;
     const g = (byArt[v.art] ||= { name: v.name, total: 0, fbw: 0, fbs: 0, wh: {}, fbsWh: {}, sizes: [] });
-    const fbw = fbwFor(v);
-    g.total += fbw; g.fbw += fbw;
+    const fbw = selectedDistrict === "all" ? fbwFor(v) : stockFbwByDistrict(v, selectedDistrict);
+    g.fbw += fbw;
     g.sizes.push(v);
     for (const [w, qy] of Object.entries(v.stockCols || v.wh)) g.wh[w] = (g.wh[w] || 0) + qy;
     /* FBS для этого артикул·размера */
     const fc = fbsCells[v.art + " · " + v.sz] || {};
-    for (const [w, qy] of Object.entries(fc)) { g.fbsWh[w] = (g.fbsWh[w] || 0) + qy; g.total += qy; g.fbs += qy; }
+    for (const [w, qy] of Object.entries(fc)) { g.fbsWh[w] = (g.fbsWh[w] || 0) + qy; g.fbs += qy; }
+    g.total = (filter.type === "fbw" ? g.fbw : filter.type === "fbs" ? g.fbs : g.fbw + g.fbs);
   }
 
-  const getSort = (o) => (c === "total" ? o.total : (o.wh[c] ?? o.fbsWh[c] ?? 0));
+  const getSort = (o) => c === "total" ? o.total : c === "fbw" ? o.fbw : c === "fbs" ? o.fbs : (o.wh[c] ?? o.fbsWh[c] ?? 0);
   const keys = Object.keys(byArt).sort((a, b) =>
     c === "art" ? a.localeCompare(b) * dir : (getSort(byArt[a]) - getSort(byArt[b])) * dir);
 
@@ -131,10 +192,10 @@ export function stocksTbl(n) {
   const cls = (k) => (SS[n].c === k ? " sa" : "");
   const qc = (v, lo) => (v === 0 ? "qx" : v < lo ? "ql" : "qo");
 
-  const whHead = whCols.map(({ name: w, fbs }) =>
+  const whHead = whCols.map(({ name: w, fbs, district }) =>
     fbs
       ? `<th class="${cls(w)}" data-sort style="background:#FBE9E7;color:#8B4513" onclick="App.sortS(${n},'${q(w)}')" data-tip="FBS-склад продавца: ${esc(w)}"><span style="font-size:8px">FBS·${esc(w)}</span>${arrow(w)}</th>`
-      : `<th class="${cls(w)}" data-sort style="background:var(--bg2);color:var(--ink2)" onclick="App.sortS(${n},'${q(w)}')"><span style="font-size:8px">${esc(w)}</span>${arrow(w)}</th>`
+      : `<th class="${cls(w)}" data-sort style="background:var(--bg2);color:var(--ink2)" onclick="App.sortS(${n},'${q(w)}')" data-tip="FBW-склад ${esc(w)} · ${esc(district)}"><span style="font-size:8px">${esc(w)} <span style="color:var(--ink3)">(${esc(district)})</span></span>${arrow(w)}</th>`
   ).join("");
 
   const shown = EXS[n] ? keys : keys.slice(0, LIM);
@@ -155,21 +216,21 @@ export function stocksTbl(n) {
 
     /* сверка с дефицитом — только для WB и без фильтра по размеру (иначе суммы неполные) */
     let mark = "";
-    if (!vm.isOz && !fz && g.fbs > 0) {
+    if (!vm.isOz && !fz && selectedDistrict === "all" && filter.type === "all" && g.fbs > 0) {
       const base = srcForArt(a);
-      if (g.fbs > base) mark = totalOverMark(g.total, g.fbw, g.fbs, base);
+      if (g.fbs > base) mark = totalOverMark(g.fbw + g.fbs, g.fbw, g.fbs, base);
     }
 
     rows += `<tr class="ar-row"${hasSizes ? ` onclick="App.togArt(${n},'${q(a)}')"` : ""}>
       <td style="white-space:nowrap">${tog}<span class="art">${esc(a)}</span><span style="font-size:10px;color:var(--ink3);margin-left:6px">${esc(g.name.slice(0, 22))}</span></td>
-      <td class="tc ${qc(g.total, 10)}"${mark ? ' style="color:#B3261E"' : ""}>${g.total}${mark}</td>${cells}
+      <td class="tc ${qc(g.total, 10)}"${mark ? ' style="color:#B3261E"' : ""}>${g.total}${mark}</td>${filter.type === "all" ? `<td class="${qc(g.fbw, 10)}" style="text-align:center;color:#2F7D55">${g.fbw || "—"}</td><td class="${qc(g.fbs, 10)}" style="text-align:center;color:#8B4513">${g.fbs || "—"}</td>` : ""}${cells}
     </tr>`;
 
     if (open) {
       for (const sv of [...g.sizes].sort((x, y) => szCmp(x.sz, y.sz))) {
         const fc = fbsCells[a + " · " + sv.sz] || {};
         const szFbs = Object.values(fc).reduce((s, x) => s + x, 0);
-        const szFbw = fbwFor(sv);
+        const szFbw = selectedDistrict === "all" ? fbwFor(sv) : stockFbwByDistrict(sv, selectedDistrict);
         const sc = whCols.map(({ name: w, fbs }) => {
           const qy = fbs ? (fc[w] || 0) : ((sv.stockCols || sv.wh)[w] || 0);
           return fbs
@@ -177,19 +238,20 @@ export function stocksTbl(n) {
             : `<td class="${qy === 0 ? "qx" : qy < 10 ? "ql" : ""}" style="text-align:center;font-size:11px">${qy || "—"}</td>`;
         }).join("");
         let markSz = "";
-        if (!vm.isOz && szFbs > 0) {
+        if (!vm.isOz && szFbs > 0 && filter.type === "all" && selectedDistrict === "all") {
           const base = srcForSz(a, sv.sz);
           if (szFbs > base) markSz = totalOverMark(szFbw + szFbs, szFbw, szFbs, base);
         }
+        const szTotal = filter.type === "fbw" ? szFbw : filter.type === "fbs" ? szFbs : szFbw + szFbs;
         rows += `<tr class="sz-row">
           <td style="padding-left:28px">${esc(sv.sz)}</td>
-          <td class="${qc(szFbw + szFbs, 10)}" style="text-align:center;font-weight:600${markSz ? ";color:#B3261E" : ""}">${szFbw + szFbs}${markSz}</td>${sc}
+          <td class="${qc(szTotal, 10)}" style="text-align:center;font-weight:600${markSz ? ";color:#B3261E" : ""}">${szTotal}${markSz}</td>${filter.type === "all" ? `<td class="${qc(szFbw, 10)}" style="text-align:center;color:#2F7D55">${szFbw || "—"}</td><td class="${qc(szFbs, 10)}" style="text-align:center;color:#8B4513">${szFbs || "—"}</td>` : ""}${sc}
         </tr>`;
       }
     }
   }
 
-  const span = whCols.length + 2;
+  const span = whCols.length + (filter.type === "all" ? 4 : 2);
   const more = keys.length > LIM
     ? `<tr class="er"><td class="stick" colspan="${span}"><button class="eb" onclick="App.togExS(${n})">${EXS[n] ? "▲ Свернуть" : "▼ Все " + keys.length}</button></td></tr>`
     : "";
@@ -197,7 +259,8 @@ export function stocksTbl(n) {
   return `<table>
     <thead><tr>
       <th class="${cls('art')}" data-sort style="text-align:left" onclick="App.sortS(${n},'art')">Артикул${arrow('art')}</th>
-      <th class="${cls("total")}" data-sort style="background:var(--bg3)" onclick="App.sortS(${n},'total')">Итого${arrow("total")}</th>
+      <th class="${cls("total")}" data-sort style="background:var(--bg3)" onclick="App.sortS(${n},'total')">Итого${filter.type === "fbw" ? " FBW" : filter.type === "fbs" ? " FBS" : ""}${arrow("total")}</th>
+      ${filter.type === "all" ? `<th class="${cls("fbw")}" data-sort style="background:#E8F4EE;color:#2F7D55" onclick="App.sortS(${n},'fbw')" data-tip="Сводный остаток WB РФ (FBW), без повторного сложения округов и складов">${vm.isOz ? "FBO" : "Склад WB РФ"}${arrow("fbw")}</th><th class="${cls("fbs")}" data-sort style="background:#FBE9E7;color:#8B4513" onclick="App.sortS(${n},'fbs')" data-tip="Сумма по складам продавца FBS">FBS${arrow("fbs")}</th>` : ""}
       ${whHead}
     </tr></thead>
     <tbody>${rows || '<tr><td class="em" colspan="99">Ничего не найдено</td></tr>'}${more}</tbody>

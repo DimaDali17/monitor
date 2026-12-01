@@ -340,7 +340,9 @@ async function loadWarehouseRemains(cab, onRetry) {
         category: subject,
         inWayToClient: 0,
         inWayFromClient: 0,
-        regionName: "",
+        /* WB может передать округ рядом со складом; сохраняем поля, чтобы не
+           терять родительский уровень при построении структуры остатков. */
+        regionName: String(w.regionName || w.oblastOkrugName || w.federalDistrictName || w.districtName || r.regionName || r.oblastOkrugName || ""),
       });
     });
 

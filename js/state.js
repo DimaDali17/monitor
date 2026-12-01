@@ -36,6 +36,17 @@ export const FP = { 1: [], 2: [], 3: [] }; /* предметы */
 export const FG = { 1: [], 2: [], 3: [] }; /* группы (Кратко) */
 export const FS = { 1: "", 2: "", 3: "" };  /* поиск в таблице остатков */
 export const FSZ = { 1: "", 2: "", 3: "" }; /* поиск по размеру */
+/* Фильтры и раскрытие иерархии в «Остатки FBW + FBS». */
+export const STF = {
+  1: { type: "all", district: "all" },
+  2: { type: "all", district: "all" },
+  3: { type: "all", district: "all" },
+};
+export const STO = {
+  1: { wb: false, districts: new Set(), fbs: false },
+  2: { wb: false, districts: new Set(), fbs: false },
+  3: { wb: false, districts: new Set(), fbs: false },
+};
 
 /* Режим графика */
 export const OFM = { 1: "all", 2: "all", 3: "all" }; /* фильтр заказов: all | fbw | fbs */

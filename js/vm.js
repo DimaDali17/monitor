@@ -14,13 +14,15 @@ export function buildVM(n) {
   if (!d) { VM[n] = null; return null; }
 
   const src = hasFilters(n) ? applyFilters(n, d) : d;
-  const { arts, whList, stockWhList, mskWhs } = aggregateStocks(src);
+  const { arts, whList, stockWhList, stockDistrictList, stockStructure, mskWhs } = aggregateStocks(src);
 
   VM[n] = {
     ...src,
     arts,          /* "арт · размер" → {art, sz, name, total, wh:{склад→шт}} */
     whList,        /* склады, отсортированы по суммарному остатку */
-    stockWhList,   /* колонки FBW в таблице: округа + справочные итоги */
+    stockWhList,   /* физические склады FBW для широкой таблицы */
+    stockDistrictList,
+    stockStructure,
     mskWhs,        /* московские склады */
     orderMap: buildOrderMap(src),  /* "арт · размер" → заказов за 7 дней */
   };
@@ -121,15 +123,45 @@ function aggregateStocks(d) {
     if (/южн|ЮФО/i.test(s)) return "ЮФО";
     return s;
   };
+  const districtForWarehouse = (value) => {
+    const s = String(value || "").toLowerCase();
+    if (/центральн|\bcfo\b|(?:^|[^а-яё])цфо(?:$|[^а-яё])/i.test(s)) return "ЦФО";
+    if (/северо-западн|\bszfo\b|(?:^|[^а-яё])сзфо(?:$|[^а-яё])/i.test(s)) return "СЗФО";
+    if (/северо-кавказ|\bskfo\b|(?:^|[^а-яё])скфо(?:$|[^а-яё])/i.test(s)) return "СКФО";
+    if (/дальневосточный и сибирский/i.test(s)) return "ДФО + СФО";
+    if (/дальневосточн|\b(?:dfo|dvfo)\b|(?:^|[^а-яё])(?:дфо|двфо)(?:$|[^а-яё])/i.test(s)) return "ДФО";
+    if (/приволж|\bpfo\b|(?:^|[^а-яё])пфо(?:$|[^а-яё])/i.test(s)) return "ПФО";
+    if (/уральск|\bufo\b|(?:^|[^а-яё])уфо(?:$|[^а-яё])/i.test(s)) return "УФО";
+    if (/сибирск|\bsfo\b|(?:^|[^а-яё])сфо(?:$|[^а-яё])/i.test(s)) return "СФО";
+    if (/южн|\byfo\b|(?:^|[^а-яё])юфо(?:$|[^а-яё])/i.test(s)) return "ЮФО";
+
+    /* В warehouse_remains у физических складов не всегда заполнен округ.
+       Этот справочник — запасной вариант; полученное от WB значение главнее. */
+    const map = [
+      ["ЦФО", /коледино|электросталь|тула|подольск|рязань|обухово|софьино|домодедово|чехов|пушкино|ногинск|вёшки|вешки|белые столбы|котовск/i],
+      ["СЗФО", /шушары|уткина заводь|санкт[- ]?петербург|спб|псков/i],
+      ["ЮФО", /краснодар|ростов[- ]?на[- ]?дону|волгоград|симферополь|крым/i],
+      ["СКФО", /пятигорск|невинномысск|минеральные воды|махачкала|грозный|владикавказ/i],
+      ["ПФО", /самара|новосемейкино|казань|пенза|сарапул|нижний новгород|ижевск|уфа|чебоксары|саранск|оренбург/i],
+      ["УФО", /екатеринбург|челябинск|тюмень|пермь|курган|сургут|нижневартовск/i],
+      ["СФО", /новосибирск|красноярск|омск|иркутск|барнаул|кемерово|томск|абакан/i],
+      ["ДФО", /владивосток|хабаровск|благовещенск|якутск|магадан|южно-сахалинск|усть[- ]?кут/i],
+    ];
+    return map.find(([, re]) => re.test(s))?.[0] || "Округ не указан";
+  };
   const columnFor = (s) => {
     const warehouse = (s.warehouseName || "—").trim();
     const region = (s.regionName || "").trim();
-    const district = isDistrict(region) ? region : isDistrict(warehouse) ? warehouse : "";
+    /* Региональное поле у физического склада — это метка родителя, а не
+       агрегатная строка. Агрегатом считаем только само имя округа. */
+    const district = isDistrict(warehouse) ? warehouse : "";
     const isSgt = /сгт|сверхгабарит/i.test(warehouse);
     if (district) return { name: `${districtLabel(district)}${isSgt ? " · СГТ" : ""}`, kind: "district" };
     if (/склад\s*(?:wb|вб)\s*рф|(?:wb|вб)\s*рф|wildberries\s*рф/i.test(warehouse))
       return { name: isSgt ? "Склад WB СГТ РФ" : "Склад WB РФ", kind: "summary" };
-    return { name: warehouse, kind: "warehouse" };
+    const name = isSgt && !/ · СГТ$/i.test(warehouse) ? `${warehouse} · СГТ` : warehouse;
+    const regionDistrict = districtForWarehouse(region);
+    return { name, kind: "warehouse", district: regionDistrict === "Округ не указан" ? districtForWarehouse(warehouse) : regionDistrict };
   };
 
   (d.stocks || []).forEach((s) => {
@@ -140,13 +172,14 @@ function aggregateStocks(d) {
     const name = (isOz ? s.item_name : s.subject || s.category) || "";
 
     const key = art + " · " + sz;
-    (arts[key] ||= { art, sz, name, total: 0, wh: {}, stockCols: {}, stockColKinds: {} });
+    (arts[key] ||= { art, sz, name, total: 0, wh: {}, stockCols: {}, stockColKinds: {}, stockColDistricts: {} });
     arts[key].wh[wh] = (arts[key].wh[wh] || 0) + q;
     whTotals[wh] = (whTotals[wh] || 0) + q;
     if (!isOz) {
       const col = columnFor(s);
       arts[key].stockCols[col.name] = (arts[key].stockCols[col.name] || 0) + q;
       arts[key].stockColKinds[col.name] = col.kind;
+      if (col.district) arts[key].stockColDistricts[col.name] = col.district;
     } else {
       arts[key].stockCols[wh] = (arts[key].stockCols[wh] || 0) + q;
       arts[key].stockColKinds[wh] = "warehouse";
@@ -164,27 +197,55 @@ function aggregateStocks(d) {
         v.stockColKinds[summary] = "summary";
       }
     }
-    const hasMgtDistricts = Object.entries(v.stockColKinds).some(([w, kind]) => kind === "district" && !w.endsWith(" · СГТ"));
-    const hasSgtDistricts = Object.entries(v.stockColKinds).some(([w, kind]) => kind === "district" && w.endsWith(" · СГТ"));
-    v.total = Object.entries(v.stockCols).reduce((sum, [w, q]) => {
-      if (v.stockColKinds[w] !== "summary") return sum + q;
-      const isSgt = /сгт/i.test(w);
-      return sum + ((isSgt ? hasSgtDistricts : hasMgtDistricts) ? 0 : q);
-    }, 0);
+    v.total = stockFbW(v);
   }
 
   const whList = Object.keys(whTotals).sort((a, b) => whTotals[b] - whTotals[a]);
-  const stockWhTotals = {};
-  for (const v of Object.values(arts)) for (const [w, q] of Object.entries(v.stockCols)) stockWhTotals[w] = (stockWhTotals[w] || 0) + q;
-  const stockWhList = Object.keys(stockWhTotals).sort((a, b) => {
-    const summaryA = /^Склад WB РФ$/.test(a), summaryB = /^Склад WB РФ$/.test(b);
-    if (summaryA !== summaryB) return summaryA ? -1 : 1;
-    const sgtA = /^Склад WB СГТ РФ$/.test(a), sgtB = /^Склад WB СГТ РФ$/.test(b);
-    if (sgtA !== sgtB) return sgtA ? -1 : 1;
-    return stockWhTotals[b] - stockWhTotals[a] || a.localeCompare(b);
-  });
+  const stockWhTotals = {}, stockDistrictTotals = {}, districtWhTotals = {};
+  for (const v of Object.values(arts)) for (const [w, q] of Object.entries(v.stockCols)) {
+    const kind = v.stockColKinds[w];
+    if (kind === "warehouse") {
+      stockWhTotals[w] = (stockWhTotals[w] || 0) + q;
+      const district = v.stockColDistricts[w] || "Округ не указан";
+      ((districtWhTotals[district] ||= {})[w] ||= 0);
+      districtWhTotals[district][w] += q;
+    } else if (kind === "district") {
+      const district = w.replace(/ · СГТ$/, "");
+      stockDistrictTotals[district] = (stockDistrictTotals[district] || 0) + q;
+    }
+  }
+  /* Если API не отдал агрегаты округов, формируем структуру из физических складов. */
+  const districtNames = new Set([...Object.keys(stockDistrictTotals), ...Object.keys(districtWhTotals)]);
+  const stockDistrictList = [...districtNames].map((name) => ({
+    name,
+    total: stockDistrictTotals[name] ?? Object.values(districtWhTotals[name] || {}).reduce((a, b) => a + b, 0),
+    warehouses: Object.entries(districtWhTotals[name] || {}).map(([warehouse, total]) => ({ warehouse, total }))
+      .sort((a, b) => b.total - a.total || a.warehouse.localeCompare(b.warehouse)),
+  })).sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+  const stockWhList = Object.keys(stockWhTotals).sort((a, b) => stockWhTotals[b] - stockWhTotals[a] || a.localeCompare(b));
+  const stockStructure = {
+    fbw: Object.values(arts).reduce((sum, v) => sum + v.total, 0),
+    districts: stockDistrictList,
+    fbs: Object.entries(d.fbsWh || {}).map(([name, total]) => ({ name, total }))
+      .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name)),
+  };
   const mskWhs = isOz ? [] : whList.filter((w) => MSK_RE.test(w));
-  return { arts, whList, stockWhList, mskWhs };
+  return { arts, whList, stockWhList, stockDistrictList, stockStructure, mskWhs };
+}
+
+/* Сумма FBW берётся ровно с одного доступного уровня: сводка РФ → округи → склады.
+   СГТ и обычные остатки считаются отдельно, чтобы родитель не складывался с детьми. */
+export function stockFbW(v) {
+  const cells = Object.entries(v.stockCols || v.wh || {});
+  const kinds = v.stockColKinds || {};
+  const segment = (sgt) => {
+    const part = cells.filter(([name]) => /сгт|сверхгабарит/i.test(name) === sgt);
+    const sumKind = (kind) => part.reduce((sum, [name, qty]) => sum + (kinds[name] === kind ? qty : 0), 0);
+    if (part.some(([name]) => kinds[name] === "summary")) return sumKind("summary");
+    if (part.some(([name]) => kinds[name] === "district")) return sumKind("district");
+    return sumKind("warehouse");
+  };
+  return segment(false) + segment(true);
 }
 
 function buildOrderMap(d) {
