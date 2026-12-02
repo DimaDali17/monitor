@@ -1,6 +1,6 @@
 import { WORKER, WB_BASE, WB_GAP, WB_BACKOFF, WB_TIMEOUT, ORDERS_DAYS } from "../config.js";
 import { D } from "../state.js";
-import { authHeader, expired } from "./auth.js";
+import { authHeader, expired, isWorkerAuthFailure } from "./auth.js";
 import { td, yd, wd, daysAgo } from "../utils.js";
 import { cacheGet, cacheSet } from "./cache.js";
 
@@ -64,19 +64,22 @@ async function attempt(method, url, body, cab, force, onRetry) {
     }
 
     if (res && res.status === 401) {
-      /* 401 от Analytics/Content API означает неверный токен Аналитика,
-         а не истёкшую сессию — не выкидываем пользователя на логин */
+      /* Только собственный ответ Worker означает, что истёк вход Monitor.
+         WB может вернуть 401 из-за ключа кабинета — это не должно стирать сессию. */
+      if (isWorkerAuthFailure(txt)) {
+        expired();
+        throw new Error("Сессия истекла");
+      }
       const isAnalDomain = url.includes("analytics-api") || url.includes("content-api");
       const isAdv = url.includes("advert-api");
       const isPrices = url.includes("discounts-prices-api");
-      if (!isAnalDomain && !isAdv && !isPrices) expired();
       throw new Error(isAdv
         ? `401 — проверьте токен «Продвижение» WB_ADV_KEY_${cab} в секретах воркера`
         : isAnalDomain
         ? `401 — проверьте токен Аналитика WB_ANAL_KEY_${cab} в секретах воркера`
         : isPrices
         ? `401 — нет доступа к WB API «Цены и скидки» для кабинета ${cab}; проверьте токен этой категории и прокси`
-        : "Сессия истекла");
+        : `WB 401: ${txt.slice(0, 200)}`);
     }
 
     const empty = res && res.ok && (!txt || !txt.trim());

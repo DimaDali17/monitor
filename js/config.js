@@ -1,5 +1,5 @@
 /* ── Версия ── */
-export const VERSION = "2026-12-01 stock-filter-subject-1";
+export const VERSION = "2026-12-02 auth-401-origin-1";
 
 /* ── Воркер ──
    Единственный адрес, который нужно здесь править. Дашборд лежит на

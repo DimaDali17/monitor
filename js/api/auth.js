@@ -25,6 +25,13 @@ export const authed = () => !!pass;
 /* Заголовок для каждого запроса к воркеру */
 export const authHeader = () => (pass ? { Authorization: "Bearer " + pass } : {});
 
+/* Сам Worker возвращает это тело, если пропуск недействителен.
+   Чужие 401 от WB/Ozon не должны очищать вход Monitor. */
+export function isWorkerAuthFailure(body) {
+  try { return JSON.parse(body)?.error === "Нужен вход"; }
+  catch { return false; }
+}
+
 export async function login(password) {
   const r = await fetch(WORKER + "/auth", {
     method: "POST",

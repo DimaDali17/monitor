@@ -1,6 +1,6 @@
 import { WORKER, OZ_BASE, ORDERS_DAYS } from "../config.js";
 import { D } from "../state.js";
-import { authHeader, expired } from "./auth.js";
+import { authHeader, expired, isWorkerAuthFailure } from "./auth.js";
 import { td, yd, wd, daysAgo } from "../utils.js";
 import { cacheGet, cacheSet } from "./cache.js";
 
@@ -23,8 +23,13 @@ async function ozPost(url, body) {
 
   let res = await fetch(purl, opts);
   if (res.status === 401) {
-    expired();
-    throw new Error("Сессия истекла");
+    const t = await res.text().catch(() => "");
+    if (isWorkerAuthFailure(t)) {
+      expired();
+      throw new Error("Сессия истекла");
+    }
+    const path = String(url).replace(OZ_BASE, "");
+    throw new Error(`Ozon 401 (${path}): ${t.slice(0, 300)}`);
   }
   if (res.status === 429) {
     await sleep(8000);
