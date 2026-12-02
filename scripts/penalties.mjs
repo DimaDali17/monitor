@@ -132,6 +132,12 @@ export async function checkPenalties({ WORKER, authHeader, cabName, artOf, state
   const period = `${dShort(from)}–${dShort(today)}`;
   const head = `🧾 <b>Удержания и замеры WB</b> · новое за ${period}`;
   const errTxt = errors.length ? `\n\n⚠️ Не удалось проверить:\n${errors.join("\n")}` : "";
-  if (!newCount) return { noNew: true, text: `🧾 Удержания и замеры WB: проверено за ${period} — нового нет ✅` + errTxt };
+  if (!newCount && errors.length) {
+    return {
+      noNew: false,
+      text: `🧾 <b>Удержания и замеры WB</b>: проверка за ${period} частичная — в успешно проверенных разделах нового нет.` + errTxt,
+    };
+  }
+  if (!newCount) return { noNew: true, text: `🧾 Удержания и замеры WB: проверено за ${period} — нового нет ✅` };
   return { noNew: false, text: `${head}\n\n${blocks.join("\n\n")}\n\n<a href="https://seller.wildberries.ru/analytics-reports/dimensions-penalties">Открыть в кабинете WB</a>` + errTxt };
 }
