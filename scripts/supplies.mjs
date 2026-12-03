@@ -14,6 +14,7 @@
 
 export const SUPPLY_CABS = [1, 2];       /* ИП1 (Easyform) и ИП2 (EZFR) */
 export const WARN_HOURS = 96;
+const MIN_SUPPLY_NOTICE_QTY = 3;          /* единичные и мелкие поставки не уведомляем */
 const HOST = "https://supplies-api.wildberries.ru";
 const STATUS = { 1: "Не запланировано", 2: "Запланировано", 3: "Отгрузка разрешена", 4: "Идёт приёмка", 5: "Принято", 6: "Отгружено на воротах" };
 const BOX = { 0: "без коробов", 1: "короба", 2: "короба", 5: "монопаллеты", 6: "суперсейф" };
@@ -103,6 +104,8 @@ export async function checkSupplies({ WORKER, authHeader, cabName, statePath, fs
         detailsOk = true;
         if (checkSaleProgress) state.saleCursor[cab] = key;
       } catch { /* без деталей */ }
+      const supplyQty = Number(det.quantity ?? s.quantity ?? det.acceptedQuantity);
+      if (Number.isFinite(supplyQty) && supplyQty < MIN_SUPPLY_NOTICE_QTY) continue;
       const no = s.supplyID ? `№${s.supplyID}` : `заказ №${s.preorderID}`;
       const wh = det.actualWarehouseName || det.warehouseName || "";
       const qty = det.quantity != null ? `${nf(det.quantity)} шт` : "";
