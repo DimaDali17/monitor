@@ -29,6 +29,7 @@ export async function checkSupplies({ WORKER, authHeader, cabName, statePath, fs
   try { state = { warned: {}, status: {}, ...JSON.parse(fs.readFileSync(statePath, "utf8")) }; } catch { /* первый запуск */ }
   const first = !state.ran;
   state.saleHalf ||= {};   /* уведомление о 50% поступления в продажу: один раз на поставку */
+  state.saleProgress ||= {}; /* предыдущий уровень продажи для фиксации нового перехода через 50% */
   state.saleCursor ||= {}; /* ротация активных поставок, чтобы не опрашивать все детали разом */
 
   /* запрос через воркер; сетевой сбой, 429 и 5xx — до 3 попыток с паузой 10 и 30 с */
@@ -113,12 +114,18 @@ export async function checkSupplies({ WORKER, authHeader, cabName, statePath, fs
       let saleHalfReached = false;
       if (st === 5 && detailsOk && !state.saleHalf[key] && det.acceptedQuantity != null && det.readyForSaleQuantity != null) {
         const accepted = Number(det.acceptedQuantity), ready = Number(det.readyForSaleQuantity);
-        if (accepted > 0 && ready >= 0 && ready * 2 >= accepted) {
+        const reached = accepted > 0 && ready >= 0 && ready * 2 >= accepted;
+        const prevProgress = state.saleProgress[key];
+        const crossed = !!prevProgress && Number(prevProgress.accepted) > 0 && Number(prevProgress.ready) * 2 < Number(prevProgress.accepted) && reached;
+        if (reached) {
           state.saleHalf[key] = isoDay(now);
-          saleHalfReached = true;
-          const progress = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(ready / accepted * 100);
-          if (!statusChanged) saleReady.push(`${base}\n🔔 В продаже ${nf(ready)} из ${nf(accepted)} принятых шт (${progress}%; порог уведомления — 50%)`);
-        }
+          delete state.saleProgress[key];
+          if (crossed) {
+            saleHalfReached = true;
+            const progress = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(ready / accepted * 100);
+            if (!statusChanged) saleReady.push(`${base}\n🔔 В продаже ${nf(ready)} из ${nf(accepted)} принятых шт (${progress}%; порог уведомления — 50%)`);
+          }
+        } else state.saleProgress[key] = { accepted, ready };
       }
       if (soon) {
         const left = hours <= 0 ? "<b>сегодня</b>" : `осталось <b>${Math.floor(hours)} ч</b>${hours >= 24 ? ` (${Math.floor(hours / 24)} дн. ${Math.floor(hours % 24)} ч)` : ""}`;
