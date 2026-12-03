@@ -285,9 +285,14 @@ if (MODE === "morning" || MODE === "fbs") {
     const old = prev?.cabs?.[n];
     const sum = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);
     if (old && sum(old) > 0 && sum(snap) === 0) {   /* всё разом в ноль — скорее сбой загрузки FBS */
-      const fbsIssue = (D[n].issues || []).find((x) => /FBS|product\/info\/stocks/i.test(`${x.what || ""} ${x.effect || ""}`));
-      const reason = fbsIssue?.why ? ` — ${esc(fbsIssue.why)}` : "";
-      problems.push(`⚠️ ${cabName(n)}: остатки FBS не загрузились${reason} — проверка пропущена`);
+      const fbsIssue = (D[n].issues || []).find((x) => /остатки/i.test(x.what || "") && /FBS|product\/info\/stocks/i.test(`${x.what || ""} ${x.effect || ""}`));
+      const apiFbsTotal = sum(D[n].fbs || {});
+      const message = fbsIssue?.why
+        ? `⚠️ ${cabName(n)}: остатки FBS не удалось проверить — ${esc(fbsIssue.why)}. Предыдущий снимок сохранён.`
+        : apiFbsTotal === 0
+        ? `⚠️ ${cabName(n)}: API вернул 0 шт FBS при ненулевом прошлом снимке. Предыдущие данные сохранены, проверка пропущена.`
+        : `⚠️ ${cabName(n)}: по правилам не осталось позиций FBS для проверки. Предыдущие данные сохранены.`;
+      problems.push(message);
       continue;
     }
     next.cabs[n] = snap;

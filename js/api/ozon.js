@@ -217,6 +217,11 @@ async function fetchOzon(force) {
   /* FBS-остатки Ozon — одной общей цифрой на товар (без разбивки по складам — так решили). */
   const fbs = {}, fbsCells = {}, fbsWh = {};
   const FBS_WH = "FBS";
+  const stockTypes = {};
+  for (const it of fbsItems) for (const st of (it.stocks || [])) {
+    const type = String(st.type || "(тип не указан)").toLowerCase();
+    stockTypes[type] = (stockTypes[type] || 0) + 1;
+  }
   for (const it of fbsItems) {
     const art = it.offer_id || it.item_code || "—";
     const st = (it.stocks || []).find((s) => String(s.type || "").toLowerCase() === "fbs");
@@ -227,6 +232,7 @@ async function fetchOzon(force) {
     fbsWh[FBS_WH] = (fbsWh[FBS_WH] || 0) + qy;
     (fbsCells[key] ||= {})[FBS_WH] = (fbsCells[key][FBS_WH] || 0) + qy;
   }
+  console.log(`Ozon product/info/stocks: товаров ${fbsItems.length}, типов остатков ${JSON.stringify(stockTypes)}`);
   console.log(`Ozon FBS: позиций ${Object.keys(fbs).length}, всего ${fbsWh[FBS_WH] || 0} шт`);
 
 
