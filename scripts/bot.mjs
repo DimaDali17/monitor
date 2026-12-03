@@ -67,6 +67,7 @@ const recentlySent = (key) => {
 const technicalNoticeKey = (text) => "technical:" + String(text)
   .replace(/не загружается уже \d+ проверки подряд/, "не загружается")
   .replace(/Сделано \d+ попытки за ~\d+ с\.?/, "попытки исчерпаны")
+  .replace(/requestId["=: ]+[^,\s}]+/gi, "requestId")
   .replace(/\s+/g, " ").trim();
 function rememberSent(key) {
   const today = mskDay();
@@ -284,7 +285,9 @@ if (MODE === "morning" || MODE === "fbs") {
     const old = prev?.cabs?.[n];
     const sum = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);
     if (old && sum(old) > 0 && sum(snap) === 0) {   /* всё разом в ноль — скорее сбой загрузки FBS */
-      problems.push(`⚠️ ${cabName(n)}: остатки FBS не загрузились — проверка пропущена`);
+      const fbsIssue = (D[n].issues || []).find((x) => /FBS|product\/info\/stocks/i.test(`${x.what || ""} ${x.effect || ""}`));
+      const reason = fbsIssue?.why ? ` — ${esc(fbsIssue.why)}` : "";
+      problems.push(`⚠️ ${cabName(n)}: остатки FBS не загрузились${reason} — проверка пропущена`);
       continue;
     }
     next.cabs[n] = snap;
