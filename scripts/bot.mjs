@@ -59,10 +59,19 @@ try { sentNotices = JSON.parse(fs.readFileSync(NOTICE_STATE, "utf8")).sent || {}
 
 const mskDay = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10);
 const alreadySent = (key) => !!sentNotices[key];
+const NOTICE_COOLDOWN = 24 * 3600e3;
+const recentlySent = (key) => {
+  const at = Date.parse(sentNotices[key] || "");
+  return Number.isFinite(at) && Date.now() - at < NOTICE_COOLDOWN;
+};
+const technicalNoticeKey = (text) => "technical:" + String(text)
+  .replace(/не загружается уже \d+ проверки подряд/, "не загружается")
+  .replace(/Сделано \d+ попытки за ~\d+ с\.?/, "попытки исчерпаны")
+  .replace(/\s+/g, " ").trim();
 function rememberSent(key) {
   const today = mskDay();
   const cutoff = new Date(Date.parse(`${today}T00:00:00Z`) - 90 * 864e5).toISOString().slice(0, 10);
-  sentNotices[key] = today;
+  sentNotices[key] = new Date().toISOString();
   for (const [k, d] of Object.entries(sentNotices)) if (d < cutoff) delete sentNotices[k];
   fs.mkdirSync(NOTICE_STATE.replace(/\/[^/]*$/, ""), { recursive: true });
   fs.writeFileSync(NOTICE_STATE, JSON.stringify({ sent: sentNotices }));
@@ -424,19 +433,36 @@ if (["morning", "fbs", "drop", "supplies"].includes(MODE) && !process.env.BOT_FA
   }
 }
 
-if (problems.length) msgs.push(problems.join("\n"));
+if (problems.length) {
+  const fresh = problems
+    .map((text) => ({ text, key: technicalNoticeKey(text) }))
+    .filter((x) => !recentlySent(x.key));
+  if (fresh.length) msgs.push({
+    link: false,
+    dedupeKeys: fresh.map((x) => x.key),
+    text: fresh.map((x) => x.text).join("\n"),
+  });
+}
 
 if (!msgs.length) {
   console.log("Нечего сообщать — молчим");
 } else {
   for (const m of msgs) {
-    const { text, link = true, dedupeKey } = typeof m === "string" ? { text: m } : m;
+    const { text, link = true, dedupeKey, dedupeKeys = [] } = typeof m === "string" ? { text: m } : m;
     if (dedupeKey && alreadySent(dedupeKey)) {
       console.log(`Повтор уведомления пропущен: ${dedupeKey}`);
       continue;
     }
+    const freshKeys = dedupeKeys.filter((key) => !recentlySent(key));
+    if (dedupeKeys.length && !freshKeys.length) {
+      console.log("Повтор технических уведомлений за последние 24 часа пропущен");
+      continue;
+    }
     const full = text + (link ? `\n\n<a href="https://dimadali17.github.io/monitor/">Открыть монитор</a>` : "");
     console.log(full + "\n---");
-    if (await send(full) && dedupeKey) rememberSent(dedupeKey);
+    if (await send(full)) {
+      if (dedupeKey) rememberSent(dedupeKey);
+      for (const key of freshKeys) rememberSent(key);
+    }
   }
 }
