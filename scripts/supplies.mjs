@@ -116,7 +116,8 @@ export async function checkSupplies({ WORKER, authHeader, cabName, statePath, fs
         if (accepted > 0 && ready >= 0 && ready * 2 >= accepted) {
           state.saleHalf[key] = isoDay(now);
           saleHalfReached = true;
-          if (!statusChanged) saleReady.push(`${base}\n🔔 В продаже уже ${nf(ready)} из ${nf(accepted)} принятых шт — достигнуто 50%`);
+          const progress = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(ready / accepted * 100);
+          if (!statusChanged) saleReady.push(`${base}\n🔔 В продаже ${nf(ready)} из ${nf(accepted)} принятых шт (${progress}%; порог уведомления — 50%)`);
         }
       }
       if (soon) {
