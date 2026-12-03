@@ -312,13 +312,6 @@ if (MODE === "morning" || MODE === "fbs") {
       }
     }
     next.cabs[n] = snap;
-        next.zero[n] = {};
-        continue;
-      }
-      problems.push(message);
-      continue;
-    }
-    next.cabs[n] = snap;
     if (!old) continue;
     /* Память о нулях: ключ → { since: когда стал 0, last: когда последний раз писали,
        al: писали ли вообще, reps: сколько было повторов, wk: попал в итог недели }.
