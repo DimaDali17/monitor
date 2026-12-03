@@ -292,6 +292,17 @@ if (MODE === "morning" || MODE === "fbs") {
         : apiFbsTotal === 0
         ? `⚠️ ${cabName(n)}: API вернул 0 шт FBS при ненулевом прошлом снимке. Предыдущие данные сохранены, проверка пропущена.`
         : `⚠️ ${cabName(n)}: по правилам не осталось позиций FBS для проверки. Предыдущие данные сохранены.`;
+      if (fbsIssue) {
+        problems.push(message);
+        continue;
+      }
+      if (n === 3) {
+        /* Нулевой FBS Ozon сейчас штатен. Успешный ответ API обновляет снимок,
+           но не должен порождать ложное «остатки не загрузились» или «закончилось». */
+        next.cabs[n] = snap;
+        next.zero[n] = {};
+        continue;
+      }
       problems.push(message);
       continue;
     }
