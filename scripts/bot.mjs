@@ -284,9 +284,19 @@ if (MODE === "morning" || MODE === "fbs") {
     }
     const old = prev?.cabs?.[n];
     const sum = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);
+    const fbsIssue = (D[n].issues || []).find((x) => /остатки/i.test(x.what || "") && /FBS|product\\/info\\/stocks/i.test(`${x.what || ""} ${x.effect || ""}`));
+    const apiFbsTotal = sum(D[n].fbs || {});
+    if (n === 3 && !fbsIssue) {
+      next.ozonFbsZeroBaseline = true;
+      if (!prev?.ozonFbsZeroBaseline && apiFbsTotal === 0) {
+        /* Однократно заменяем старый снимок новой базой: он мог застыть,
+           пока предыдущая версия бота берегла старые остатки при нулевом API-ответе. */
+        next.cabs[n] = snap;
+        next.zero[n] = {};
+        continue;
+      }
+    }
     if (old && sum(old) > 0 && sum(snap) === 0) {   /* всё разом в ноль — скорее сбой загрузки FBS */
-      const fbsIssue = (D[n].issues || []).find((x) => /остатки/i.test(x.what || "") && /FBS|product\/info\/stocks/i.test(`${x.what || ""} ${x.effect || ""}`));
-      const apiFbsTotal = sum(D[n].fbs || {});
       const message = fbsIssue?.why
         ? `⚠️ ${cabName(n)}: остатки FBS не удалось проверить — ${esc(fbsIssue.why)}. Предыдущий снимок сохранён.`
         : apiFbsTotal === 0
@@ -296,10 +306,12 @@ if (MODE === "morning" || MODE === "fbs") {
         problems.push(message);
         continue;
       }
-      if (n === 3) {
-        /* Нулевой FBS Ozon сейчас штатен. Успешный ответ API обновляет снимок,
-           но не должен порождать ложное «остатки не загрузились» или «закончилось». */
-        next.cabs[n] = snap;
+      if (!(n === 3 && apiFbsTotal === 0 && prev?.ozonFbsZeroBaseline)) {
+        problems.push(message);
+        continue;
+      }
+    }
+    next.cabs[n] = snap;
         next.zero[n] = {};
         continue;
       }
