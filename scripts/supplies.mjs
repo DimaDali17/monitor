@@ -101,6 +101,8 @@ export async function checkSupplies({ WORKER, authHeader, cabName, statePath, fs
       if (statusChanged) {
         const extra = [
           st === 5 && det.acceptedQuantity != null ? `принято ${nf(det.acceptedQuantity)}${det.quantity != null ? ` из ${nf(det.quantity)}` : ""} шт` : "",
+          st === 5 && det.unloadingQuantity != null ? `на раскладке ${nf(det.unloadingQuantity)} шт` : "",
+          st === 5 && det.readyForSaleQuantity != null ? `в продаже ${nf(det.readyForSaleQuantity)} шт` : "",
           det.discrepancies ? `расхождение ${nf(det.discrepancies)} шт` : "",
           det.rejectReason ? `❗ ${esc(det.rejectReason)}` : "",
           s.supplyDate ? `плановая дата ${mskDate(s.supplyDate)}` : "",
