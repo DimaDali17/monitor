@@ -27,6 +27,8 @@ export async function checkSupplies({ WORKER, authHeader, cabName, statePath, fs
   let state = { warned: {}, status: {} };
   try { state = { warned: {}, status: {}, ...JSON.parse(fs.readFileSync(statePath, "utf8")) }; } catch { /* первый запуск */ }
   const first = !state.ran;
+  state.saleHalf ||= {};   /* уведомление о 50% поступления в продажу: один раз на поставку */
+  state.saleCursor ||= {}; /* ротация активных поставок, чтобы не опрашивать все детали разом */
 
   /* запрос через воркер; сетевой сбой, 429 и 5xx — до 3 попыток с паузой 10 и 30 с */
   const call = async (cab, method, url, body) => {
@@ -51,7 +53,7 @@ export async function checkSupplies({ WORKER, authHeader, cabName, statePath, fs
   };
   state.fails ||= {};   /* сколько проверок подряд кабинет не проверился */
 
-  const warn = [], changed = [], errors = [], remind = [];
+  const warn = [], changed = [], saleReady = [], errors = [], remind = [];
   for (const cab of SUPPLY_CABS) {
     let list = [];
     try {
@@ -67,6 +69,16 @@ export async function checkSupplies({ WORKER, authHeader, cabName, statePath, fs
       continue;
     }
     state.fails[cab] = 0;
+    /* Статус «Принято» не меняется, пока товары постепенно выходят в продажу.
+       Детали проверяем по одной поставке за запуск и кабинету, по кругу. */
+    const saleWatch = list.filter((s) => s.statusID === 5 && (s.supplyID || s.preorderID) && !state.saleHalf[`${cab}:${s.supplyID ? "s" : "p"}${s.supplyID || s.preorderID}`]);
+    let salePick = null;
+    if (saleWatch.length) {
+      const prevKey = state.saleCursor[cab];
+      const prevIndex = saleWatch.findIndex((s) => `${cab}:${s.supplyID ? "s" : "p"}${s.supplyID || s.preorderID}` === prevKey);
+      const next = saleWatch[(prevIndex + 1 + saleWatch.length) % saleWatch.length];
+      salePick = `${cab}:${next.supplyID ? "s" : "p"}${next.supplyID || next.preorderID}`;
+    }
     for (const s of list) {
       const id = s.supplyID || s.preorderID;
       if (!id) continue;
@@ -83,13 +95,27 @@ export async function checkSupplies({ WORKER, authHeader, cabName, statePath, fs
       const statusChanged = !first && prev != null && prev !== st;
       /* 3) утренняя сводка: до дня поставки ≤ 96 ч или уже сегодня; кроме тех, о ком пишем прямо сейчас */
       const soon = daily && t0 && hours > -24 && hours <= WARN_HOURS && [2, 3].includes(st) && why !== "warn";
-      if (!why && !statusChanged && !soon) continue;
-      let det = {};
-      try { det = (await call(cab, "GET", `${HOST}/api/v1/supplies/${id}${s.supplyID ? "" : "?isPreorderID=true"}`)) || {}; } catch { /* без деталей */ }
+      const checkSaleProgress = st === 5 && key === salePick;
+      if (!why && !statusChanged && !soon && !checkSaleProgress) continue;
+      let det = {}, detailsOk = false;
+      try {
+        det = (await call(cab, "GET", `${HOST}/api/v1/supplies/${id}${s.supplyID ? "" : "?isPreorderID=true"}`)) || {};
+        detailsOk = true;
+        if (checkSaleProgress) state.saleCursor[cab] = key;
+      } catch { /* без деталей */ }
       const no = s.supplyID ? `№${s.supplyID}` : `заказ №${s.preorderID}`;
       const wh = det.actualWarehouseName || det.warehouseName || "";
       const qty = det.quantity != null ? `${nf(det.quantity)} шт` : "";
       const base = `<b>${esc(cabName(cab))}</b> · поставка ${no}${wh ? ` → ${esc(wh)}` : ""}${qty ? `, ${qty}` : ""}${BOX[s.boxTypeID] ? `, ${BOX[s.boxTypeID]}` : ""}`;
+      let saleHalfReached = false;
+      if (st === 5 && detailsOk && !state.saleHalf[key] && det.acceptedQuantity != null && det.readyForSaleQuantity != null) {
+        const accepted = Number(det.acceptedQuantity), ready = Number(det.readyForSaleQuantity);
+        if (accepted > 0 && ready >= 0 && ready * 2 >= accepted) {
+          state.saleHalf[key] = isoDay(now);
+          saleHalfReached = true;
+          if (!statusChanged) saleReady.push(`${base}\n🔔 В продаже уже ${nf(ready)} из ${nf(accepted)} принятых шт — достигнуто 50%`);
+        }
+      }
       if (soon) {
         const left = hours <= 0 ? "<b>сегодня</b>" : `осталось <b>${Math.floor(hours)} ч</b>${hours >= 24 ? ` (${Math.floor(hours / 24)} дн. ${Math.floor(hours % 24)} ч)` : ""}`;
         remind.push({ t0, text: `${base}\nплановая дата ${mskDate(s.supplyDate)} — ${left} · ${esc(STATUS[st] || st)}` });
@@ -100,13 +126,14 @@ export async function checkSupplies({ WORKER, authHeader, cabName, statePath, fs
       }
       if (statusChanged) {
         const extra = [
-          st === 5 && det.acceptedQuantity != null ? `принято ${nf(det.acceptedQuantity)}${det.quantity != null ? ` из ${nf(det.quantity)}` : ""} шт` : "",
-          st === 5 && det.unloadingQuantity != null ? `на раскладке ${nf(det.unloadingQuantity)} шт` : "",
-          st === 5 && det.readyForSaleQuantity != null ? `в продаже ${nf(det.readyForSaleQuantity)} шт` : "",
-          det.discrepancies ? `расхождение ${nf(det.discrepancies)} шт` : "",
-          det.rejectReason ? `❗ ${esc(det.rejectReason)}` : "",
-          s.supplyDate ? `плановая дата ${mskDate(s.supplyDate)}` : "",
-        ].filter(Boolean).join(" · ");
+          st === 5 && det.acceptedQuantity != null ? `· принято ${nf(det.acceptedQuantity)}${det.quantity != null ? ` из ${nf(det.quantity)}` : ""} шт` : "",
+          st === 5 && det.unloadingQuantity != null ? `· на раскладке ${nf(det.unloadingQuantity)} шт` : "",
+          st === 5 && det.readyForSaleQuantity != null ? `· в продаже ${nf(det.readyForSaleQuantity)} шт` : "",
+          saleHalfReached ? `· 🔔 поступило в продажу не менее половины принятого количества (${nf(det.readyForSaleQuantity)} из ${nf(det.acceptedQuantity)} шт)` : "",
+          det.discrepancies ? `· расхождение ${nf(det.discrepancies)} шт` : "",
+          det.rejectReason ? `· ❗ ${esc(det.rejectReason)}` : "",
+          s.supplyDate ? `· плановая дата ${mskDate(s.supplyDate)}` : "",
+        ].filter(Boolean).join("\n");
         changed.push(`${base}\n${esc(STATUS[prev] || prev)} → <b>${esc(STATUS[st] || st)}</b>${extra ? `\n${extra}` : ""}`);
       }
     }
@@ -122,6 +149,7 @@ export async function checkSupplies({ WORKER, authHeader, cabName, statePath, fs
   const out = [];
   if (warn.length) out.push(`⏰ <b>До поставки ${WARN_HOURS} ч или меньше</b> (считаем до 00:00 дня поставки)\n\n` + warn.join("\n\n"));
   if (remind.length) out.push(`📦 <b>Поставки в ближайшие ${WARN_HOURS} ч</b> (до 00:00 дня поставки)\n\n` + remind.sort((a, b) => a.t0 - b.t0).map((x) => x.text).join("\n\n"));
+  if (saleReady.length) out.push(`✅ <b>Поставка поступила в продажу</b>\n\n` + saleReady.join("\n\n"));
   if (changed.length) out.push(`🔄 <b>Статус поставки изменился</b>\n\n` + changed.join("\n\n"));
   /* устойчивую ошибку (например, нет токена) — не чаще раза в день */
   if (errors.length && state.errDay !== isoDay(now)) {
@@ -131,3 +159,4 @@ export async function checkSupplies({ WORKER, authHeader, cabName, statePath, fs
   }
   return out;   /* каждое — отдельным сообщением; пусто — молчим */
 }
+
