@@ -101,13 +101,21 @@ async function attempt(method, url, body, cab, force, onRetry) {
     else if (serverErr) reason = "WB " + res.status;
     else if (empty) reason = "прокси вернул пустой ответ";
 
+    const endpoint = (() => { try { return new URL(url).pathname; } catch { return url; } })();
     if (i === WB_BACKOFF.length) {
       throw new Error(
-        `${reason}. Сделано ${WB_BACKOFF.length + 1} попытки за ~${Math.round(WB_BACKOFF.reduce((a, b) => a + b, 0) / 1000)} с.`
+        `${reason}${rateLimited ? ` (${endpoint})` : ""}. Сделано ${WB_BACKOFF.length + 1} попытки за ~${Math.round(WB_BACKOFF.reduce((a, b) => a + b, 0) / 1000)} с.`
       );
     }
 
-    const ra = res ? parseInt(res.headers.get("retry-after") || "0", 10) : 0;
+    /* WB сообщает безопасное время повтора в X-Ratelimit-Retry.
+       Retry-After — запасной вариант для прокси/других ответов. */
+    const retryHeader = res?.headers.get("X-Ratelimit-Retry") || res?.headers.get("Retry-After") || "0";
+    const retrySeconds = Number(retryHeader);
+    const retryDateMs = Date.parse(retryHeader);
+    const ra = Number.isFinite(retrySeconds) && retrySeconds > 0
+      ? retrySeconds
+      : Number.isFinite(retryDateMs) ? Math.max(0, (retryDateMs - Date.now()) / 1000) : 0;
     const waitMs = Math.max(ra * 1000, WB_BACKOFF[i]);
     onRetry?.(reason, Math.round(waitMs / 1000), i + 1);
     await sleep(waitMs);
@@ -565,3 +573,4 @@ async function cached(key, force, fn, ok) {
   if (!ok || ok(data)) cacheSet(key, data);
   return data;
 }
+
