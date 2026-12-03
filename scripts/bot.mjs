@@ -284,7 +284,7 @@ if (MODE === "morning" || MODE === "fbs") {
     }
     const old = prev?.cabs?.[n];
     const sum = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);
-    const fbsIssue = (D[n].issues || []).find((x) => /остатки/i.test(x.what || "") && /FBS|product\\/info\\/stocks/i.test(`${x.what || ""} ${x.effect || ""}`));
+    const fbsIssue = (D[n].issues || []).find((x) => /остатки/i.test(x.what || "") && /FBS|product\/info\/stocks/i.test(`${x.what || ""} ${x.effect || ""}`));
     const apiFbsTotal = sum(D[n].fbs || {});
     if (n === 3 && !fbsIssue) {
       next.ozonFbsZeroBaseline = true;
