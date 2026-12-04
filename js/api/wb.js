@@ -31,10 +31,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /* Дедупликация в полёте */
 const inflight = new Map();
 
-export function wbGet(url, cab, force, onRetry, minGap = WB_GAP) {
-  const key = cab + "|" + url;
+export function wbGet(url, cab, force, onRetry, minGap = WB_GAP, includeRateLimit = false) {
+  const key = cab + "|" + url + (includeRateLimit ? "|rate-meta" : "");
   if (inflight.has(key)) return inflight.get(key);
-  const p = enqueue(() => attempt("GET", url, null, cab, force, onRetry), minGap)
+  const p = enqueue(() => attempt("GET", url, null, cab, force, onRetry, includeRateLimit), minGap)
     .finally(() => inflight.delete(key));
   inflight.set(key, p);
   return p;
@@ -45,7 +45,7 @@ export function wbPost(url, body, cab, onRetry, minGap) {
   return enqueue(() => attempt("POST", url, body, cab, false, onRetry), minGap);
 }
 
-async function attempt(method, url, body, cab, force, onRetry) {
+async function attempt(method, url, body, cab, force, onRetry, includeRateLimit = false) {
   const purl = `${WORKER}/?cab=${cab}&url=${encodeURIComponent(url)}`;
   const headers = { ...authHeader(), ...(force ? { "X-Force": "1" } : {}) };
   let reason = "";
@@ -87,10 +87,16 @@ async function attempt(method, url, body, cab, force, onRetry) {
     const serverErr = res && res.status >= 500;
 
     /* WB отвечает 204 на пустой готовый отчёт. */
-    if (res && res.status === 204) return null;
+    if (res && res.status === 204) return includeRateLimit ? { data: null, remaining: null } : null;
 
     if (res && res.ok && !empty) {
-      try { return JSON.parse(txt); }
+      try {
+        const data = JSON.parse(txt);
+        if (!includeRateLimit) return data;
+        const value = res.headers.get("X-Ratelimit-Remaining");
+        const remaining = value == null ? null : Number(value);
+        return { data, remaining: Number.isFinite(remaining) ? remaining : null };
+      }
       catch { throw new Error("WB вернул не JSON: " + txt.slice(0, 160)); }
     }
 
@@ -274,8 +280,14 @@ const STOCK_REPORT_URL = "https://seller-analytics-api.wildberries.ru/api/v1/war
 const STOCK_REPORT_CACHE = (cab) => `wb${cab}:stocks_report_v1`;
 const STOCK_REPORT_REQUESTED = (cab) => `ef_wb_stock_report_requested_${cab}`;
 const STOCK_REPORT_DOWNLOADED = (cab) => `ef_wb_stock_report_downloaded_${cab}`;
-const STOCK_REPORT_MIN_CREATE_GAP = 60 * 1000;
+const STOCK_REPORT_TASK = (cab) => `ef_wb_stock_report_task_${cab}`;
+const STOCK_REPORT_NEXT_POLL = (cab) => `ef_wb_stock_report_next_poll_${cab}`;
+const STOCK_REPORT_POLL_MODE = (cab) => `ef_wb_stock_report_poll_mode_${cab}`;
+const STOCK_REPORT_MIN_CREATE_GAP = 15 * 60 * 1000;
 const STOCK_REPORT_MIN_DOWNLOAD_GAP = 60 * 1000;
+const STOCK_REPORT_FAST_POLL_GAP = 5 * 1000;
+const STOCK_REPORT_BASE_POLL_GAP = 15 * 60 * 1000;
+const STOCK_REPORT_MAX_WAIT = 30 * 60 * 1000;
 const stockReportInflight = {};
 
 async function loadStocksNew(cab, onRetry) {
@@ -288,31 +300,76 @@ async function loadStocksNew(cab, onRetry) {
 async function loadWarehouseRemains(cab, onRetry) {
   const cachedReport = cacheGet(STOCK_REPORT_CACHE(cab));
   let lastRequested = 0;
+  let taskInfo = null;
+  let pollMode = "";
   try { lastRequested = Number(localStorage.getItem(STOCK_REPORT_REQUESTED(cab)) || 0); } catch {}
+  try { taskInfo = JSON.parse(localStorage.getItem(STOCK_REPORT_TASK(cab)) || "null"); } catch {}
+  try { pollMode = localStorage.getItem(STOCK_REPORT_POLL_MODE(cab)) || ""; } catch {}
   /* Даже при принудительном обновлении не бьём лимит создания задания WB.
      Если свежий отчёт уже есть, сразу показываем его. */
-  if (cachedReport && Date.now() - lastRequested < STOCK_REPORT_MIN_CREATE_GAP) return cachedReport;
+  if (cachedReport && !taskInfo?.taskId && Date.now() - lastRequested < STOCK_REPORT_MIN_CREATE_GAP) return cachedReport;
 
   try {
-    if (lastRequested && Date.now() - lastRequested < STOCK_REPORT_MIN_CREATE_GAP) {
+    if (!taskInfo?.taskId && lastRequested && Date.now() - lastRequested < STOCK_REPORT_MIN_CREATE_GAP) {
       await sleep(STOCK_REPORT_MIN_CREATE_GAP - (Date.now() - lastRequested));
     }
-    const createUrl = `${STOCK_REPORT_URL}?locale=ru&groupBySa=true&groupBySize=true&filterVolume=0&filterPics=0`;
-    try { localStorage.setItem(STOCK_REPORT_REQUESTED(cab), String(Date.now())); } catch {}
-    let task = await wbGet(createUrl, cab, false, onRetry, 0);
-    let taskId = task?.data?.taskId || task?.data?.id || task?.taskId || task?.id;
-    if (!taskId) throw new Error("WB не вернул ID задания отчёта по остаткам");
+    let taskId = taskInfo?.taskId || "";
+    if (!taskId) {
+      const createUrl = `${STOCK_REPORT_URL}?locale=ru&groupBySa=true&groupBySize=true&filterVolume=0&filterPics=0`;
+      try { localStorage.setItem(STOCK_REPORT_REQUESTED(cab), String(Date.now())); } catch {}
+      const task = await wbGet(createUrl, cab, false, onRetry, 0);
+      taskId = task?.data?.taskId || task?.data?.id || task?.taskId || task?.id;
+      if (!taskId) throw new Error("WB не вернул ID задания отчёта по остаткам");
+      taskInfo = { taskId, startedAt: Date.now() };
+      try { localStorage.setItem(STOCK_REPORT_TASK(cab), JSON.stringify(taskInfo)); } catch {}
+      try { localStorage.removeItem(STOCK_REPORT_NEXT_POLL(cab)); } catch {}
+      try { localStorage.removeItem(STOCK_REPORT_POLL_MODE(cab)); } catch {}
+      pollMode = "";
+    }
 
+    const waitStartedAt = Date.now();
     let status = "";
-    for (let attemptNo = 0; attemptNo < 18; attemptNo++) {
-      const state = await wbGet(`${STOCK_REPORT_URL}/tasks/${encodeURIComponent(taskId)}/status`, cab, false, onRetry, 5000);
+    while (Date.now() - waitStartedAt < STOCK_REPORT_MAX_WAIT) {
+      const timeLeft = STOCK_REPORT_MAX_WAIT - (Date.now() - waitStartedAt);
+      if (timeLeft <= 0) break;
+      let nextPoll = 0;
+      try { nextPoll = Number(localStorage.getItem(STOCK_REPORT_NEXT_POLL(cab)) || 0); } catch {}
+      const delay = Math.min(timeLeft, Math.max(0, nextPoll - Date.now()));
+      if (delay) await sleep(delay);
+      if (Date.now() - waitStartedAt >= STOCK_REPORT_MAX_WAIT) break;
+      let response;
+      try {
+        response = await wbGet(`${STOCK_REPORT_URL}/tasks/${encodeURIComponent(taskId)}/status`, cab, false, onRetry, 0, true);
+      } catch (e) {
+        if (/\bWB 404\b/.test(e.message || "")) {
+          try {
+            localStorage.removeItem(STOCK_REPORT_TASK(cab));
+            localStorage.removeItem(STOCK_REPORT_NEXT_POLL(cab));
+            localStorage.removeItem(STOCK_REPORT_POLL_MODE(cab));
+          } catch {}
+        }
+        throw e;
+      }
+      const state = response?.data;
       status = String(state?.data?.status || state?.status || "").toLowerCase();
       if (["done", "completed", "success"].includes(status)) break;
-      if (["canceled", "cancelled", "purged", "failed", "error"].includes(status))
+      if (["canceled", "cancelled", "purged", "failed", "error"].includes(status)) {
+        try {
+          localStorage.removeItem(STOCK_REPORT_TASK(cab));
+          localStorage.removeItem(STOCK_REPORT_NEXT_POLL(cab));
+          localStorage.removeItem(STOCK_REPORT_POLL_MODE(cab));
+        } catch {}
         throw new Error(`WB завершил формирование отчёта со статусом «${status}»`);
-      if (attemptNo === 17) throw new Error(`WB не подготовил отчёт по остаткам за 90 секунд (статус: ${status || "неизвестен"})`);
-      await sleep(5000);
+      }
+      if (response?.remaining > 0) pollMode = "fast";
+      else if (!pollMode) pollMode = "safe";
+      try { localStorage.setItem(STOCK_REPORT_POLL_MODE(cab), pollMode); } catch {}
+      const pollGap = pollMode === "fast" ? STOCK_REPORT_FAST_POLL_GAP : STOCK_REPORT_BASE_POLL_GAP;
+      try { localStorage.setItem(STOCK_REPORT_NEXT_POLL(cab), String(Date.now() + pollGap)); } catch {}
     }
+    if (!["done", "completed", "success"].includes(status))
+      throw new Error(`Отчёт ещё формируется в WB (статус: ${status || "неизвестен"}); задание сохранено, повторно создавать его не нужно`);
+
 
     let lastDownloaded = 0;
     try { lastDownloaded = Number(localStorage.getItem(STOCK_REPORT_DOWNLOADED(cab)) || 0); } catch {}
@@ -359,6 +416,11 @@ async function loadWarehouseRemains(cab, onRetry) {
 
     if (unknown) console.warn(`Кабинет ${cab}: ${unknown} строк отчёта без артикула продавца`);
     cacheSet(STOCK_REPORT_CACHE(cab), mapped);
+    try {
+      localStorage.removeItem(STOCK_REPORT_TASK(cab));
+      localStorage.removeItem(STOCK_REPORT_NEXT_POLL(cab));
+      localStorage.removeItem(STOCK_REPORT_POLL_MODE(cab));
+    } catch {}
     return mapped;
   } catch (e) {
     throw new Error("Остатки (отчёт WB): " + e.message);
