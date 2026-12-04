@@ -58,6 +58,11 @@ let sentNotices = {};
 try { sentNotices = JSON.parse(fs.readFileSync(NOTICE_STATE, "utf8")).sent || {}; } catch { /* первый запуск */ }
 
 const mskDay = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10);
+const textHash = (s) => {
+  let h = 2166136261;
+  for (const c of String(s)) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return (h >>> 0).toString(36);
+};
 const alreadySent = (key) => !!sentNotices[key];
 const NOTICE_COOLDOWN = 24 * 3600e3;
 const recentlySent = (key) => {
@@ -175,9 +180,10 @@ if (MODE === "morning") {
     }
   }
   if (lines.length) {
-    const yDate = new Date(Date.now() + 3 * 3600e3 - 864e5).toISOString().slice(5, 10).split("-").reverse().join(".");
+    const yISO = new Date(Date.now() + 3 * 3600e3 - 864e5).toISOString().slice(0, 10);
+    const yDate = yISO.slice(5, 10).split("-").reverse().join(".");
     const lead = Object.entries(top).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([a, q]) => `${esc(a)} — ${q}`);
-    msgs.push({ link: false, text: `📊 <b>Заказы за ${yDate}</b>\n\n` + lines.join("\n") +
+    msgs.push({ link: false, dedupeKey: `orders:${yISO}`, text: `📊 <b>Заказы за ${yDate}</b>\n\n` + lines.join("\n") +
       `\n<b>Всего: ${totC} зак. · ${rub(totR)}</b>` +
       (lead.length ? `\n\nТоп: ` + lead.join(", ") : "") });
   }
@@ -259,7 +265,10 @@ if (MODE === "morning" || MODE === "urgent") {
     const lines = rows.map((r) => `• <code>${esc(r.art)}</code> — ${r.dStock} дн.`);
     urgent.push(`\n<b>${cabName(n)}</b>\n` + cap(lines).join("\n"));
   }
-  if (urgent.length) msgs.push(`🔥 <b>Срочно на ВБ</b> (запаса меньше ${URGENT_DAYS} дн.)\n` + urgent.join("\n"));
+  if (urgent.length) {
+    const text = `🔥 <b>Срочно на ВБ</b> (запаса меньше ${URGENT_DAYS} дн.)\n` + urgent.join("\n");
+    msgs.push({ link: false, dedupeKey: `urgent:${mskDay()}:${textHash(text)}`, text });
+  }
 }
 
 if (MODE === "morning" || MODE === "fbs") {
@@ -441,7 +450,19 @@ if ((MODE === "morning" || MODE === "penalties") && !process.env.BOT_FAKE) {
   };
   try {
     const result = await checkPenalties({ WORKER, authHeader, cabName, artOf, skip: (cab, a) => !!a && isStopped(a, cab), fs, statePath: (process.env.BOT_STATE || ".bot-state/fbs.json").replace(/[^/]*$/, "pen.json") });
-    msgs.push({ link: false, dedupeKey: result.noNew ? `penalties-empty:${mskDay()}` : null, text: result.text });
+    const day = mskDay();
+    const eventMarker = `penalties-events:${day}`;
+    if (result.noNew) {
+      if (!alreadySent(eventMarker)) msgs.push({ link: false, dedupeKey: `penalties-empty:${day}`, text: result.text });
+    } else {
+      const eventful = result.text.includes("новое за ");
+      msgs.push({
+        link: false,
+        dedupeKey: `penalties:${day}:${textHash(result.text)}`,
+        rememberKeys: eventful ? [eventMarker] : [],
+        text: result.text,
+      });
+    }
   } catch (e) {
     problems.push(`⚠️ Удержания и замеры: проверка не удалась — ${esc(e.message)}`);
   }
@@ -451,7 +472,7 @@ if ((MODE === "morning" || MODE === "penalties") && !process.env.BOT_FAKE) {
 if (["morning", "fbs", "drop", "supplies"].includes(MODE) && !process.env.BOT_FAKE) {
   try {
     const out = await checkSupplies({ WORKER, authHeader, cabName, fs, statePath: (process.env.BOT_STATE || ".bot-state/fbs.json").replace(/[^/]*$/, "sup.json"), daily: MODE === "morning" || MODE === "supplies" });
-    for (const text of out) msgs.push({ link: false, text });
+    for (const text of out) msgs.push({ link: false, dedupeKey: `supplies:${mskDay()}:${textHash(text)}`, text });
   } catch (e) {
     problems.push(`⚠️ Поставки: проверка не удалась — ${esc(e.message)}`);
   }
@@ -472,7 +493,7 @@ if (!msgs.length) {
   console.log("Нечего сообщать — молчим");
 } else {
   for (const m of msgs) {
-    const { text, link = true, dedupeKey, dedupeKeys = [] } = typeof m === "string" ? { text: m } : m;
+    const { text, link = true, dedupeKey, dedupeKeys = [], rememberKeys = [] } = typeof m === "string" ? { text: m } : m;
     if (dedupeKey && alreadySent(dedupeKey)) {
       console.log(`Повтор уведомления пропущен: ${dedupeKey}`);
       continue;
@@ -487,6 +508,8 @@ if (!msgs.length) {
     if (await send(full)) {
       if (dedupeKey) rememberSent(dedupeKey);
       for (const key of freshKeys) rememberSent(key);
+      for (const key of rememberKeys) rememberSent(key);
     }
   }
 }
+

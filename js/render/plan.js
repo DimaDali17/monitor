@@ -253,9 +253,9 @@ function calcLY(P, C, ok, data) {
 
 const moreLink = `<a href="#seas1" onclick="document.getElementById('seas1')?.scrollIntoView({behavior:'smooth'});return false" style="font-size:11px;color:var(--ink2);text-decoration:none;border-bottom:1px dotted var(--ink3);white-space:nowrap">Подробнее ↓</a>`;
 const byFilter = (ok) => (ok ? ` <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--ink3)">· по фильтру</span>` : "");
-const bar = (fillP, markP, color, h) => `<div style="position:relative;height:${h}px;background:var(--bg2);border-radius:${h / 2}px;margin:5px 0 4px;overflow:hidden">
+const bar = (fillP, markP, color, h, markTitle = "где должны быть сегодня по плану") => `<div style="position:relative;height:${h}px;background:var(--bg2);border-radius:${h / 2}px;margin:5px 0 4px;overflow:hidden">
     <div style="position:absolute;left:0;top:0;bottom:0;width:${Math.min(100, Math.max(0, fillP || 0))}%;background:${color};border-radius:${h / 2}px"></div>
-    ${markP != null ? `<div title="где должны быть сегодня по плану" style="position:absolute;top:-2px;bottom:-2px;left:${Math.min(100, markP)}%;width:2px;background:var(--ink)"></div>` : ""}
+    ${markP != null ? `<div title="${markTitle}" style="position:absolute;top:-2px;bottom:-2px;left:${Math.min(100, markP)}%;width:2px;background:var(--ink)"></div>` : ""}
   </div>`;
 
 /* ══════════════ Сверху: короткая сводка ══════════════ */
@@ -275,7 +275,7 @@ export function planHTML(n) {
 
   const paceM = pc(pmc.f, pmc.pTo), paceS = pc(psc.f, psc.pTo);
   const col = tone(paceM);
-  const dm = dp(lm.t, lm.l), ds = dp(ls.t, ls.l);
+  const dm = pc(lm.t, lm.l), ds = pc(ls.t, ls.l);
 
   const line = (name, f, pAll, pTo, pace, h) => `
     <div style="display:flex;align-items:baseline;gap:8px;margin-top:7px">
@@ -294,7 +294,7 @@ export function planHTML(n) {
     ${inSeason ? line(MONTH[C.m], pmc.f, pmc.pAll, pmc.pTo, paceM, 20) : `<div style="font-size:12px;margin-top:6px">Сейчас вне сезона плана</div>`}
     ${line("сезон", psc.f, psc.pAll, psc.pTo, paceS, 15)}
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-size:11px;border-top:1px dashed var(--border);padding-top:6px">
-      <span style="color:var(--ink2)" data-tip="Все артикулы обоих кабинетов, те же дни год назад">к прошлому году: ${MONTH[C.m]} <b style="color:${dTone(dm)}">${dTxt(dm)}</b> · сезон <b style="color:${dTone(ds)}">${dTxt(ds)}</b></span>
+      <span style="color:var(--ink2)" data-tip="Темп — факт в процентах от прошлого года за те же дни">темп к прошлому году: ${MONTH[C.m]} <b style="color:${tone(dm)}">${dm ?? "—"}%</b> · сезон <b style="color:${tone(ds)}">${ds ?? "—"}%</b></span>
       ${moreLink}
     </div>`, col);
 }
@@ -347,19 +347,20 @@ export function seasonHTML(n) {
     rowsHTML = `<div style="display:flex;justify-content:space-between;align-items:center;font-size:10px;color:var(--ink3);margin:12px 0 3px">${rowsTog}<span>факт / план ${P.running ? "к сегодня" : "периода"} · %</span></div>` + rowsHTML;
   } else {
     const c = calcLY(P, C, ok, data);
-    const d = dp(c.t, c.l);
+    const d = pc(c.t, c.l);
     summary = `<div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-top:10px">
         <span style="font-size:24px;font-weight:700">${nf(c.t)}${R ? " ₽" : ""}</span>
         <span style="font-size:13px;color:var(--ink2)">год назад ${nf(c.l)}</span>
-        <span style="margin-left:auto;font-size:16px;font-weight:700;color:${dTone(d)}">${dTxt(d)}</span>
+        <span style="margin-left:auto;font-size:16px;font-weight:700;color:${tone(d)}">темп ${d ?? "—"}%</span>
       </div>
+      ${bar(d, 100, tone(d), 8, "100% — уровень прошлого года")}
       <div style="font-size:11px;color:var(--ink3);margin-top:4px">${rangeTxt} против ${dShort(P.lyFrom)} – ${dShort(P.lyTo)} · весь этот период год назад: <b style="color:var(--ink2)">${nf(c.lAll)}</b>${P.running && c.lAll > 0 ? ` (сейчас ${Math.round((c.t / c.lAll) * 100)}% от него)` : ""}</div>`;
     const src = ROWS === "a"
       ? Object.entries(c.arts).map(([a, x]) => [PLAN.disp[a] || a, x])
       : Object.entries(c.groups);
     rowsHTML = grid(src.filter(([, x]) => x.t > 0 || x.l > 0).sort((a, b) => (b[1].t + b[1].l) - (a[1].t + a[1].l))
-      .map(([nm, x]) => { const p = dp(x.t, x.l); return rowLine(nm, x.t, x.l, dTxt(p), dTone(p)); }).join(""));
-    rowsHTML = `<div style="display:flex;justify-content:space-between;align-items:center;font-size:10px;color:var(--ink3);margin:12px 0 3px">${rowsTog}<span>сейчас / год назад · Δ</span></div>` + rowsHTML;
+      .map(([nm, x]) => { const p = pc(x.t, x.l); return rowLine(nm, x.t, x.l, p == null ? "—" : p + "%", tone(p)); }).join(""));
+    rowsHTML = `<div style="display:flex;justify-content:space-between;align-items:center;font-size:10px;color:var(--ink3);margin:12px 0 3px">${rowsTog}<span>сейчас / год назад · темп</span></div>` + rowsHTML;
   }
 
   /* ── 2. График по неделям сезона: календарные недели пн–вс; прошлый год — те же дни недели (−364 дня) ── */
@@ -449,9 +450,9 @@ export function seasonHTML(n) {
   const hits = Array.from({ length: W }, (_, i) => {
     const d0 = addDays(base0, i * 7);
     const a = i < shown ? TA[i] : null, b = TB[i];
-    const rel = a != null ? (isPlan ? pc(a, b) : dp(a, b)) : null;
+    const rel = a != null ? pc(a, b) : null;
     const tip = `${dShort(d0)} – ${dShort(addDays(d0, 6))}${i === curW ? " (идёт)" : ""} · ${nameA}: ${a != null ? nf(a) : "—"} · ` +
-      `${nameB}${isPlan ? "" : ` (${dShort(addDays(d0, -364))} – ${dShort(addDays(d0, -358))})`}: ${nf(b)}${rel != null ? ` · ${isPlan ? rel + "% плана" : dTxt(rel)}` : ""}`;
+      `${nameB}${isPlan ? "" : ` (${dShort(addDays(d0, -364))} – ${dShort(addDays(d0, -358))})`}: ${nf(b)}${rel != null ? ` · ${rel}% ${isPlan ? "плана" : "к прошлому году"}` : ""}`;
     return `<rect x="${pl + i * wd}" y="${pt}" width="${wd}" height="${VH - pt - pb}" fill="transparent" data-tip="${esc(tip)}"/>`;
   }).join("");
   const svg = `<svg viewBox="0 0 ${VW} ${VH}" style="width:100%;height:auto;display:block;margin-top:8px" role="img" aria-label="По неделям сезона: ${nameA} и ${nameB}">
@@ -465,9 +466,9 @@ export function seasonHTML(n) {
      Прошедший месяц — целиком; идущий — к сегодняшней дате (у плана/прошлого года — та же доля);
      будущий — только план / прошлый год за весь месяц, серым. */
   const curM = C.today.slice(5, 7);
-  const rel = (a, b) => (isPlan ? pc(a, b) : dp(a, b));
-  const relTxt = (p) => (p == null ? "—" : isPlan ? p + "%" : dTxt(p));
-  const relCol = (p) => (isPlan ? tone(p) : dTone(p));
+  const rel = (a, b) => pc(a, b);
+  const relTxt = (p) => (p == null ? "—" : p + "%");
+  const relCol = (p) => tone(p);
   const price1 = (r, q) => (q > 0 ? r / q : 0);
   const S = { aq: 0, ar: 0, bq: 0, br: 0 };
   const td = (v, st = "") => `<td style="text-align:right;white-space:nowrap;${st}">${v}</td>`;
@@ -497,7 +498,7 @@ export function seasonHTML(n) {
   const table = `<div class="sw" style="margin-top:8px;max-width:980px"><table style="font-size:12px">
     <thead>
       <tr><th></th><th colspan="3" style="text-align:center">Штуки</th><th colspan="3" style="text-align:center;${sep}">Рубли</th><th colspan="3" style="text-align:center;${sep}">Цена, ₽/шт</th></tr>
-      <tr><th>Месяц</th>${th(aName)}${th(bName)}${th(isPlan ? "%" : "Δ")}${th(aName, sep)}${th(bName)}${th(isPlan ? "%" : "Δ")}${th(aName, sep)}${th(bName)}${th("Δ")}</tr>
+      <tr><th>Месяц</th>${th(aName)}${th(bName)}${th("темп")}${th(aName, sep)}${th(bName)}${th("темп")}${th(aName, sep)}${th(bName)}${th("Δ")}</tr>
     </thead>
     <tbody>${mRows}
       <tr style="border-top:2px solid var(--border2)"><td><b>Сезон к дате</b></td>
@@ -540,8 +541,8 @@ export function seasonHTML(n) {
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">${sub("По неделям сезона")}<span style="display:flex;gap:10px;align-items:center;margin-top:14px">${legend}${pill([["w", "По неделям"], ["c", "Накопительно"]], SMODE, "setSeasMode")}</span></div>
     <div style="font-size:11px;color:var(--ink3);margin-top:2px">Каждая точка — календарная неделя пн–вс${isPlan ? "; план недели — план месяца поровну по дням" : "; прошлый год — те же дни недели год назад"}. ${SMODE === "w" ? "Показаны только полные недели." : "Накопительно — по сегодня."} Наведите на неделю — даты и цифры.</div>
     ${svg}
-    ${curW < W ? (() => { const a = A[curW], rel = isPlan ? pc(a, bCur) : dp(a, bCur);
-      return `<div style="font-size:11px;color:var(--ink2);margin-top:4px">Текущая неделя (${dShort(wkStart)} – сегодня, ${dayIdx(C.today, wkStart) + 1} дн.): <b>${nf(a)}</b> · ${isPlan ? "план" : "год назад"} за те же дни ${nf(bCur)}${rel != null ? ` · <b style="color:${isPlan ? tone(rel) : dTone(rel)}">${isPlan ? rel + "% плана" : dTxt(rel)}</b>` : ""}</div>`; })() : ""}
+    ${curW < W ? (() => { const a = A[curW], rel = pc(a, bCur);
+      return `<div style="font-size:11px;color:var(--ink2);margin-top:4px">Текущая неделя (${dShort(wkStart)} – сегодня, ${dayIdx(C.today, wkStart) + 1} дн.): <b>${nf(a)}</b> · ${isPlan ? "план" : "год назад"} за те же дни ${nf(bCur)}${rel != null ? ` · <b style="color:${tone(rel)}">темп ${rel}%</b>` : ""}</div>`; })() : ""}
     ${sub("По месяцам — штуки, рубли и цена")}
     ${table}
     ${srcNote}`);
@@ -553,3 +554,4 @@ export function repaintPlan(n) {
   const es = document.getElementById("seas" + n);
   if (es) es.outerHTML = seasonHTML(n);
 }
+
