@@ -1,5 +1,5 @@
-/* Test watcher for the five Easyform (cabinet 1) FBS supplies created yesterday.
-   It sends one compact Telegram snapshot when any supply status changes. */
+/* Watch the five Easyform (cabinet 1) FBS supplies created yesterday.
+   Send one compact Telegram snapshot when any supply status changes. */
 
 import fs from "node:fs";
 import path from "node:path";
@@ -11,7 +11,6 @@ const SUPPLY_NAMES = ["Москва", "Казань", "Пятигорск", "Е�
 const OK_WB_STATUSES = new Set(["sorted", "sold", "ready_for_pickup", "canceled", "canceled_by_client", "declined_by_client"]);
 const MSK = "Europe/Moscow";
 const STATE_PATH = process.env.BOT_STATE || ".bot-state/fbs-supply-watch.json";
-const TEST_UNTIL = process.env.FBS_WATCH_TEST_UNTIL || "2026-12-10";
 
 const mem = new Map();
 globalThis.localStorage = {
@@ -29,10 +28,6 @@ const localDate = (time) => new Intl.DateTimeFormat("en-CA", {
   timeZone: MSK, year: "numeric", month: "2-digit", day: "2-digit",
 }).format(new Date(time));
 const yesterday = localDate(Date.now() - 86400000);
-if (localDate(Date.now()) > TEST_UNTIL) {
-  console.log(`Тест наблюдения завершён ${TEST_UNTIL}; проверка пропущена`);
-  process.exit(0);
-}
 await login(DASH_PASSWORD);
 const createdDay = (value) => value ? localDate(Date.parse(value)) : "";
 const startOfWatch = (day) => Date.parse(`${day}T06:00:00Z`); // 09:00 Moscow
