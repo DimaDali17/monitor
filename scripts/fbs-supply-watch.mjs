@@ -62,8 +62,15 @@ async function telegram(text) {
 const prior = (() => {
   try { return JSON.parse(fs.readFileSync(STATE_PATH, "utf8")); } catch { return {}; }
 })();
-const suppliesResponse = await wb("GET", "/api/v3/supplies");
-const supplies = Array.isArray(suppliesResponse) ? suppliesResponse : (suppliesResponse?.supplies || []);
+const supplies = [];
+let supplyNext = 0;
+for (let page = 0; page < 20; page++) {
+  const result = await wb("GET", `/api/v3/supplies?limit=1000&next=${supplyNext}`);
+  supplies.push(...(Array.isArray(result) ? result : (result?.supplies || [])));
+  const next = result?.next;
+  if (next == null || next === 0 || next === supplyNext) break;
+  supplyNext = next;
+}
 const yesterdaySupplies = supplies.filter((s) => createdDay(s.createdAt) === yesterday && s.id);
 const idsBySupply = new Map();
 const allOrderIds = [];
