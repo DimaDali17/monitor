@@ -30,7 +30,7 @@ const localDate = (time) => new Intl.DateTimeFormat("en-CA", {
 const yesterday = localDate(Date.now() - 86400000);
 await login(DASH_PASSWORD);
 const createdDay = (value) => value ? localDate(Date.parse(value)) : "";
-const startOfWatch = (day) => Date.parse(`${day}T06:00:00Z`); // 09:00 Moscow
+const startOfWatch = (day) => Date.parse(`${day}T07:00:00Z`); // 10:00 Moscow
 const humanDuration = (ms) => {
   const mins = Math.max(0, Math.round(ms / 60000));
   const hours = Math.floor(mins / 60), rest = mins % 60;
@@ -122,8 +122,8 @@ for (const name of SUPPLY_NAMES) {
     const firstPoll = !prior.day || prior.day !== yesterday;
     return {
       ...row,
-      sinceNine: processing
-        ? (old?.status === "Поставка в обработке" ? old.sinceNine : Date.now())
+      sinceStart: processing
+        ? (old?.status === "Поставка в обработке" ? old.sinceStart : Date.now())
         : null,
       atFirstPoll: processing && (old?.status === "Поставка в обработке" ? !!old.atFirstPoll : firstPoll),
     };
@@ -140,11 +140,11 @@ if (changed) {
   const firstSnapshot = !prior.day || prior.day !== yesterday;
   const formatRow = (name, row) => {
     const elapsed = row.status === "Поставка в обработке"
-      ? row.atFirstPoll
-        ? ` (уже было при первом опросе; не позже ${humanDuration(now - startOfWatch(localDate(now)))} после 9:00)`
-        : ` (≈${humanDuration((row.sinceNine || now) - startOfWatch(localDate(now)))} с 9:00)`
+        ? row.atFirstPoll
+          ? ` (уже было при первом опросе; не позже ${humanDuration(now - startOfWatch(localDate(now)))} после 10:00)`
+          : ` (≈${humanDuration((row.sinceStart || now) - startOfWatch(localDate(now)))} с 10:00)`
       : "";
-    return `${name} · ${row.id} · ${row.orderCount} зак. — ${row.status}${elapsed}`;
+    return `${name} · поставка ${row.id} · ${row.orderCount} зак. — ${row.status}${elapsed}`;
   };
   const lines = SUPPLY_NAMES.map((name) => {
     const rows = snapshot[name];
