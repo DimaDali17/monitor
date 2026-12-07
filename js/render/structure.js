@@ -28,6 +28,14 @@ export function structureHTML(n) {
   } else if (mode === "yesterday") orders = vm.yestO || [];
   else orders = vm.todayO || [];
 
+  /* Для режима «Цена» берём ровно те даты, которые попадают на график. */
+  if (valueMode === "price" && mode !== "day" && mode !== "yesterday") {
+    const span = mode === "twoMonths" ? 60 : mode === "week" ? 7 : mode === "month" ? 30 : 30;
+    const start = iso(Date.now() - (span - 1) * 864e5);
+    const dateOf = o => ((type === "wb" ? o.date : o.in_process_at || o.created_at) || "").slice(0, 10);
+    orders = (vm.allOrders || []).filter(o => dateOf(o) >= start);
+  }
+
   const baseOz = (oid) => { const s = oid || ""; const i = s.lastIndexOf("_"); return i > 0 ? s.slice(0, i) : s; };
 
   /* Уровень среза выбирается переключателем Предмет/Группа/Артикул (GB), а не выводится
@@ -46,30 +54,36 @@ export function structureHTML(n) {
 
   const groups = {};
   const profitByArticle=valueMode==="profit"&&type==="wb"?expectedProfitByArticle(n,orders):null;
-  const bump = (k, qty, revenue, order) => {
-    const item=groups[k]||(groups[k]={qty:0,revenue:0,orders:[]});
+  const bump = (k, qty, revenue, order, unitPrice) => {
+    const item=groups[k]||(groups[k]={qty:0,revenue:0,orders:[],priceSum:0,priceQty:0});
     item.qty+=qty;item.revenue+=revenue;if(order)item.orders.push(order);
+    if(unitPrice>0&&qty>0){item.priceSum+=unitPrice*qty;item.priceQty+=qty;}
   };
   for (const o of orders) {
     if (type === "wb") {
       const qty=o.quantity||1;
-      bump(keyOf(o.supplierArticle||"",o.subject||o.category,null),qty,wbPrice(o)*qty,o);
+      const price=wbPrice(o);
+      bump(keyOf(o.supplierArticle||"",o.subject||o.category,null),qty,price*qty,o,price);
     } else for (const p of o.products || []) {
       const qty=p.quantity||1;
-      bump(keyOf(baseOz(p.offer_id),null,p.name),qty,(Number(p.price||p.offer_price)||0)*qty,null);
+      const price=Number(p.price||p.offer_price)||0;
+      bump(keyOf(baseOz(p.offer_id),null,p.name),qty,price*qty,null,price);
     }
   }
 
+  const priceRubles=shownPrice=>shownPrice.priceQty?shownPrice.priceSum/shownPrice.priceQty:0;
   const rows=Object.entries(groups).map(([name,item])=>{
-    const value=valueMode==="profit"?item.orders.reduce((sum,o)=>sum+(profitByArticle.get(o.supplierArticle)?.perUnit||0)*(o.quantity||1),0):valueMode==="rev"?item.revenue:item.qty;
+    const value=valueMode==="profit"?item.orders.reduce((sum,o)=>sum+(profitByArticle.get(o.supplierArticle)?.perUnit||0)*(o.quantity||1),0):valueMode==="rev"?item.revenue:valueMode==="price"?priceRubles(item):item.qty;
     return [name,{...item,value}];
   }).sort((a,b)=>b[1].value-a[1].value);
   const shown = rows;                                  /* показываем всё — без «Прочее» */
   const max = shown.length ? Math.max(1,...shown.map(([,x])=>Math.abs(x.value))) : 1;
   const totalQty=shown.reduce((s,[,x])=>s+x.qty,0);
-  const totalValue=valueMode==="qty"?totalQty:shown.reduce((s,[,x])=>s+x.value,0);
+  const totalPriceQty=shown.reduce((s,[,x])=>s+x.priceQty,0);
+  const totalPriceSum=shown.reduce((s,[,x])=>s+x.priceSum,0);
+  const totalValue=valueMode==="qty"?totalQty:valueMode==="price"?(totalPriceQty?totalPriceSum/totalPriceQty:0):shown.reduce((s,[,x])=>s+x.value,0);
   const shareBase=valueMode==="profit"?shown.reduce((s,[,x])=>s+Math.abs(x.value),0):totalValue;
-  const valueText=v=>valueMode==="qty"?Math.round(v).toLocaleString("ru-RU"):Math.round(v).toLocaleString("ru-RU")+" ₽";
+  const valueText=v=>valueMode==="qty"?Math.round(v).toLocaleString("ru-RU"):Math.round(v).toLocaleString("ru-RU")+(valueMode==="price"?" ₽/шт":" ₽");
 
   /* Ряд: имя | дорожка с полосой | число | % — клик добавляет общий фильтр */
   const row = (name, item) => {
@@ -85,7 +99,7 @@ export function structureHTML(n) {
         <div style="width:${w}%;height:100%;background:${color};border-radius:4px"></div>
       </div>
       <div style="text-align:right;font-weight:600;color:${valueMode==="profit"?color:"var(--ink)"};font-variant-numeric:tabular-nums">${valueText(v)}</div>
-      <div style="text-align:right;color:var(--ink3);font-size:10px;font-variant-numeric:tabular-nums">${pct}%</div>
+      <div style="text-align:right;color:var(--ink3);font-size:10px;font-variant-numeric:tabular-nums">${valueMode==="price"?"":pct+"%"}</div>
     </div>`;
   };
 
@@ -102,7 +116,7 @@ export function structureHTML(n) {
     </span>`;
 
   const valueButton=(value,label)=>`<button class="${valueMode===value?"on":""}" onclick="App.setDemandValue(${n},'${value}')">${label}</button>`;
-  const valueTog=`<span class="ctog">${valueButton("qty","Шт.")}${valueButton("rev","Выручка ₽")}${type==="wb"?`<button class="${valueMode==="profit"?"on":""}" title="Ожидаемая прибыль по расчётной модели FBW" onclick="App.setDemandValue(${n},'profit')">Ожид. прибыль ₽</button>`:""}</span>`;
+  const valueTog=`<span class="ctog">${valueButton("qty","Шт.")}${valueButton("rev","Выручка ₽")}${type==="wb"?`<button class="${valueMode==="profit"?"on":""}" title="Ожидаемая прибыль по расчётной модели FBW" onclick="App.setDemandValue(${n},'profit')">Ожид. прибыль ₽</button>`:""}<button class="${valueMode==="price"?"on":""}" title="Средневзвешенная цена на сайте за выбранный период, взвешенная по количеству заказанных штук" onclick="App.setDemandValue(${n},'price')">Цена</button></span>`;
 
   /* Срез Предмет/Группа/Артикул — прямой выбор уровня (влияет и на график) */
   const onl = (k) => (lvl === k ? "on" : "");
@@ -124,7 +138,7 @@ export function structureHTML(n) {
   return `<div class="filter-bar" style="margin-bottom:0">
     <div class="sh" style="margin-bottom:6px;flex-wrap:wrap;gap:6px">
       <span class="st">Структура спроса
-        <span style="color:var(--ink3);font-weight:400;font-size:11px">· по ${lvlName} · ${valueMode==="qty"?`${totalQty} шт`:valueText(totalValue)}</span></span>
+        <span style="color:var(--ink3);font-weight:400;font-size:11px">· по ${lvlName} · ${valueMode==="qty"?`${totalQty} шт`:valueMode==="price"?`${totalQty} шт · ср. цена ${valueText(totalValue)}`:valueText(totalValue)}</span></span>
       ${periodTog}
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
@@ -136,4 +150,5 @@ export function structureHTML(n) {
     </div>
   </div>`;
 }
+
 

@@ -237,7 +237,7 @@ export function chartHTML(n, vm, type) {
       const i = idxOf(o);
       if (i < 0) return;
       cur[i] += valOf(o);
-      if (type === "wb") addPrice(i, price(o), o.quantity || 1);
+      if (type === "wb") addPrice(i, price(o) * (o.quantity || 1), o.quantity || 1);
       else (o.products || []).forEach((p) => addPrice(i, parseFloat(p.price || p.offer_price || 0) * (p.quantity || 1), p.quantity || 1));
     });
 
@@ -297,7 +297,7 @@ export function chartHTML(n, vm, type) {
     if (type === "wb") {
       const art = o.supplierArticle || "—";
       const g = artGroup(art);
-      classify.push({ i, predmet: o.subject || o.category || (g && g.predmet) || "—", group: (g && g.kratko) || "— без группы —", art, val: isRev ? price(o) : (o.quantity || 1), pr: price(o), qy: o.quantity || 1 });
+      classify.push({ i, predmet: o.subject || o.category || (g && g.predmet) || "—", group: (g && g.kratko) || "— без группы —", art, val: isRev ? price(o) : (o.quantity || 1), pr: price(o) * (o.quantity || 1), qy: o.quantity || 1 });
     } else {
       const items = o.products || [];
       const tot = items.reduce((s, p) => s + (p.quantity || 1), 0) || 1;
@@ -380,3 +380,4 @@ export function chartHTML(n, vm, type) {
     </div>
   </div>`;
 }
+
