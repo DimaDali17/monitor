@@ -1,0 +1,44 @@
+name: Тест — статус поставок FBS ИП1
+
+on:
+  schedule:
+    # 09:00–23:30 по Москве, каждые 30 минут (GitHub cron в UTC).
+    - cron: "*/30 6-20 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fbs-supply-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Восстановить память наблюдения
+        uses: actions/cache/restore@v4
+        with:
+          path: .bot-state/fbs-supply-watch
+          key: fbs-supply-watch-${{ github.run_id }}
+          restore-keys: fbs-supply-watch-
+      - name: Проверить поставки и при необходимости написать в Telegram
+        env:
+          DASH_PASSWORD: ${{ secrets.DASH_PASSWORD }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          BOT_STATE: .bot-state/fbs-supply-watch/state.json
+          FBS_WATCH_TEST_UNTIL: "2026-12-10"
+        run: node scripts/fbs-supply-watch.mjs
+      - name: Сохранить память наблюдения
+        if: always() && hashFiles('.bot-state/fbs-supply-watch/state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .bot-state/fbs-supply-watch
+          key: fbs-supply-watch-${{ github.run_id }}-${{ github.run_attempt }}
