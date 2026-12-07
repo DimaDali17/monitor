@@ -193,41 +193,36 @@ function isoWeekNum(ms) {
   ft.setDate(ft.getDate() - ((ft.getDay() + 6) % 7) + 3);
   return 1 + Math.round((d - ft) / (7 * DAY));
 }
-/* «ВБ сезон»: за сколько дней кончится остаток с учётом сезонной кривой.
-   База — заказы за последние 10 полных дней (вчера … 10 дней назад), свежие дни весят
-   больше: вес 10 у вчера, 9 у позавчера … 1 у самого старого. Каждый день делим на
-   коэффициент кривой своей недели → «спрос на коэф. 1» в день; затем списываем остаток
-   день за днём, умножая этот спрос на коэффициент будущих недель и на выкупаемость.
-   Только факт, без прогнозов. */
-const BASE_DAYS = 10;
+/* «ВБ сезон»: база использует тот же период спроса (2 или 7 полных дней),
+   без отдельных весов. Каждый день нормализуется по сезонному коэффициенту,
+   затем запас списывается по будущей сезонной кривой с учётом выкупаемости. */
 function dayStart(ms) { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); }
-function seasonalDays(season, stk, buyrate, days10, today, info) {
+function seasonalDays(season, stk, buyrate, dailyOrders, today, info) {
   if (!season || stk <= 0) return null;
   const curve = sheets.seasonWk[season];
   if (!curve || !Object.keys(curve).length) return null;
   const Hd = (ms) => curve[isoWeekNum(ms)] || 0;
   let num = 0, wsum = 0;
-  for (let i = 0; i < BASE_DAYS; i++) {
+  for (let i = 0; i < dailyOrders.length; i++) {
     const H = Hd(today - (i + 1) * DAY);
     if (H <= 0) continue;                       /* день вне сезона — в базу не берём */
-    const w = BASE_DAYS - i;                    /* 10 … 1 — свежие дни весят больше */
-    num += w * ((days10[i] || 0) / H); wsum += w;
+    num += (dailyOrders[i] || 0) / H;
+    wsum += 1;
   }
-  if (wsum === 0) return "off";                 /* все 10 дней вне сезона */
+  if (wsum === 0) return "off";                 /* весь выбранный период вне сезона */
   const sdpu = num / wsum;                      /* спрос в день на коэф. 1 */
   if (sdpu <= 0) return null;
   if (info) {   /* разбор для подсказки в ячейке */
-    const raw = days10.slice(0, BASE_DAYS);
-    info.days = raw.map((x) => x || 0);
-    info.plain = info.days.reduce((x, y) => x + y, 0) / BASE_DAYS;
-    info.wavg = (() => { let n = 0, ws = 0; for (let i = 0; i < BASE_DAYS; i++) { n += (BASE_DAYS - i) * (info.days[i]); ws += BASE_DAYS - i; } return n / ws; })();
+    info.days = dailyOrders.map((x) => x || 0);
+    info.periodDays = dailyOrders.length;
+    info.plain = info.periodDays ? info.days.reduce((x, y) => x + y, 0) / info.periodDays : 0;
     info.hNow = Hd(today);
     info.hNext = [0, 1, 2, 3].map((k) => Hd(today + k * 7 * DAY));
     info.sdpu = sdpu; info.buyrate = buyrate; info.stk = stk;
   }
   let rem = stk, d = 0;
   for (let k = 0; k < 1095; k++) {             /* до 3 лет вперёд */
-    const sales = sdpu * Hd(today + k * DAY) * buyrate;   /* заказы → продажи через выкупаемость */
+    const sales = sdpu * Hd(today + k * DAY) * buyrate;
     if (sales <= 0) { d += 1; continue; }
     if (sales >= rem) { d += rem / sales; rem = 0; break; }
     rem -= sales; d += 1;
@@ -248,8 +243,8 @@ function fmtSeason(d, info) {
 function seasonTip(i) {
   const f = (x) => (Math.round(x * 100) / 100).toLocaleString("ru");
   const nowDay = i.sdpu * i.hNow * i.buyrate;
-  return `Заказы за 10 дней (вчера → 10 дн назад): ${i.days.join(" / ")}. ` +
-    `Среднее в день: ${f(i.plain)}, взвешенное (свежие дни весомее, 10…1): ${f(i.wavg)}. ` +
+  return `Заказы за ${i.periodDays} полных дн. (вчера → ${i.periodDays} дн. назад): ${i.days.join(" / ")}. ` +
+    `Среднее за период: ${f(i.plain)} в день. ` +
     `Спрос на коэф. 1: ${f(i.sdpu)} в день. Кривая: сейчас ${f(i.hNow)}, по неделям вперёд ${i.hNext.map(f).join(" / ")}. ` +
     `Продаж сейчас по модели ~${f(nowDay)}/день (выкуп ${Math.round(i.buyrate * 100)}%). Остаток ${i.stk} шт.`;
 }
@@ -343,10 +338,10 @@ export function defTbl(n, opts) {
     }
   }
 
-  /* Дневной факт заказов за 10 полных дней (индекс 0 = вчера) — для «ВБ сезон» */
+  /* Дневной факт заказов за выбранный период спроса (индекс 0 = вчера). Нули сохраняем. */
   const today = dayStart(Date.now());
-  const d10 = {};
-  const d10sz = {};   /* то же по «арт|размер» — для «ВБ сезон» в строках размеров */
+  const dPeriod = {};
+  const dPeriodSz = {};   /* то же по «арт|размер» — для «ВБ сезон» в строках размеров */
   const szKey = (art, sz) => (art || "").toLowerCase() + "|" + normSz(sz || "—");
   for (const o of (vm.allOrders || [])) {
     const art = (o.supplierArticle || "").toLowerCase();
@@ -354,13 +349,13 @@ export function defTbl(n, opts) {
     const t = Date.parse(o.date);
     if (isNaN(t)) continue;
     const ago = Math.round((today - dayStart(t)) / DAY);
-    if (ago >= 1 && ago <= BASE_DAYS) {
+    if (ago >= 1 && ago <= periodDays) {
       const qn = o.quantity || 1;
-      (d10[art] ||= Array(BASE_DAYS).fill(0))[ago - 1] += qn;
-      (d10sz[szKey(art, o.techSize)] ||= Array(BASE_DAYS).fill(0))[ago - 1] += qn;
+      (dPeriod[art] ||= Array(periodDays).fill(0))[ago - 1] += qn;
+      (dPeriodSz[szKey(art, o.techSize)] ||= Array(periodDays).fill(0))[ago - 1] += qn;
     }
   }
-  const zero10 = Array(BASE_DAYS).fill(0);
+  const zeroPeriod = Array(periodDays).fill(0);
 
   /* Расчёт по артикулам */
   const rows = Object.entries(byArt).map(([art, g]) => {
@@ -378,7 +373,7 @@ export function defTbl(n, opts) {
        Сырьё — всего пула: у «спутника» пула в колонке «—», но сырьё у него есть. */
     const srcArt = sgp + dedupRawTotal(poolMates(art));
     const fbsOver = !vm.isOz && fbsArt > srcArt;
-    const dA = d10[art.toLowerCase()] || zero10;
+    const dA = dPeriod[art.toLowerCase()] || zeroPeriod;
     const sInfo = {}, sInfoNoRaw = {};
     const dSeason = seasonalDays(artSeason(art), total, br.val, dA, today, sInfo);              /* сезон от ОБЩЕГО остатка (ВБ+СГП+Сырьё) */
     const dSeasonNoRaw = seasonalDays(artSeason(art), g.stk + sgp, br.val, dA, today, sInfoNoRaw);  /* сезон без сырья (ВБ+СГП) */
@@ -444,7 +439,7 @@ export function defTbl(n, opts) {
     ${TH("days", "FBW×", "Хватит дней: остаток FBW ÷ дневной темп заказов, с учётом выкупаемости", "th-days")}
     ${THF("FBS×", "Хватит дней: остаток на вашем FBS-складе ÷ тот же дневной темп", "th-days")}
     ${THF("Общий×", "Хватит дней: " + baseTxt + " ÷ дневной темп", "th-days")}
-    ${THF("ВБ сезон", "Хватит дней с учётом сезонности: остаток (" + baseTxt + ") ÷ продажи по сезонной кривой. База — заказы за последние 10 дней, свежие дни весят больше (10…1), с поправкой на кривую и выкупаемость. «—» — сезон не задан или сейчас вне сезона" + baseTxt + ") списывается по будущим неделям сезонной кривой (динамика от факта, только продажи). «—» — сезон не задан или сейчас вне сезона", "th-days")}
+    ${THF("ВБ сезон", `Хватит дней с учётом сезонности: остаток (${baseTxt}) списывается по будущей сезонной кривой. База — средний спрос за те же ${periodDays} полных дней, что выбраны в переключателе «Спрос»; нулевые дни сохраняются. Дни нормализуются по сезонному коэффициенту, затем применяется выкупаемость.`, "th-days")}
   </tr>`;
 
   const shown = EXD[n] ? rows : rows.slice(0, LIM);
@@ -497,7 +492,7 @@ export function defTbl(n, opts) {
       /* «ВБ сезон» размера: та же сезонная кривая артикула, но факт недель и остаток — по размеру */
       const stkSz = withRaw ? total : s.total + sgp;
       const sInfoSz = {};
-      const dSeasonSz = seasonalDays(artSeason(r.art), stkSz, r.br.val, d10sz[szKey(r.art, s.sz)] || zero10, today, sInfoSz);
+      const dSeasonSz = seasonalDays(artSeason(r.art), stkSz, r.br.val, dPeriodSz[szKey(r.art, s.sz)] || zeroPeriod, today, sInfoSz);
       const rawCellSz = raw
         ? `${raw}${amPrimary ? rawPoolBadge(r.art, rawSibs) : ""}`
         : (amSibling ? rawPoolDash(rawPrimaryFor(r.art)) : "—");
