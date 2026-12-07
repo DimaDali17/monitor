@@ -141,7 +141,8 @@ for (const name of GROUPS) {
 }
 
 const firstSnapshot = !prior.day || prior.day !== yesterday;
-const changed = firstSnapshot
+const forceReport = process.env.FORCE_REPORT === "true";
+const changed = forceReport || firstSnapshot
   ? true
   : GROUPS.some((name) => JSON.stringify(previousSnapshot[name].map(({ id, status }) => ({ id, status }))) !==
     JSON.stringify((snapshot[name] || []).map(({ id, status }) => ({ id, status })).sort((a, b) => String(a.id).localeCompare(String(b.id)))));
