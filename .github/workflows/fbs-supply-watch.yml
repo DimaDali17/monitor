@@ -5,8 +5,6 @@ on:
     # 10:00–23:30 по Москве, каждые 30 минут (GitHub cron в UTC).
     - cron: "*/30 7-20 * * *"
   workflow_dispatch:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
@@ -36,7 +34,7 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           BOT_STATE: .bot-state/fbs-supply-watch/state.json
-          FORCE_REPORT: ${{ github.event_name != 'schedule' && 'true' || 'false' }}
+          FORCE_REPORT: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
         run: node scripts/fbs-supply-watch.mjs
       - name: Сохранить память наблюдения
         if: always() && hashFiles('.bot-state/fbs-supply-watch/state.json') != ''
