@@ -1,7 +1,7 @@
 import { VERSION } from "./config.js";
 import { setChartWx } from "./render/chart.js";
 import {
-  D, VM, EXP, EXS, EXFS, EXD, EXA, DRW, OA, OAD, OAF, OAC, SS, DS, FSS, FA, FP,
+  D, VM, EXP, EXS, EXFS, EXD, EXA, DRW, DP, OA, OAD, OAF, OAC, SS, DS, FSS, FA, FP,
   CM, CV, CP, GB, DV, CD, FG, OFM, CONSO, cabName, STF, STO,
 } from "./state.js";
 import { L1, L2, L3 } from "./logos.js";
@@ -296,6 +296,11 @@ const App = {
   togArtF(n, a) { OAF[n].has(a) ? OAF[n].delete(a) : OAF[n].add(a); repaintFbsStocks(n); },
 
   /* дефицит — точечная перерисовка */
+  setDeficitPeriod(n, days) {
+    if (days !== 2 && days !== 7) return;
+    DP[n] = days;
+    repaintDeficit(n);
+  },
   sortD(n, c) {
     DS[n] = DS[n].c === c ? { c, d: -DS[n].d } : { c, d: -1 };
     repaintDeficit(n);
@@ -418,4 +423,5 @@ init();
 
 /* Погода для графика догрузилась — перерисовать открытые кабинеты */
 if (typeof window !== "undefined") window.addEventListener("wx-ready", () => { for (const n of [1, 2, 3]) if (D[n]) renderCabinet(n); });
+
 

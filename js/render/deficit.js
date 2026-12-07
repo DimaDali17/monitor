@@ -1,10 +1,30 @@
-import { VM, DS, OAD, EXD, FA, DRW } from "../state.js";
+import { VM, DS, OAD, EXD, FA, DRW, DP } from "../state.js";
 import { LIM } from "../config.js";
-import { esc, q, szCmp, fmtDays, pct, normSz, nk } from "../utils.js";
+import { esc, q, szCmp, fmtDays, pct, normSz, nk, iso } from "../utils.js";
 import { poolMates } from "../fbsRules.js";
 import { rawPoolForSz } from "../api/sheets.js";
 import { sheets, getBuyrate, getStocksForArt, getStocksForSz, rawSharedWith, rawPrimaryFor, dedupRawTotal, artDisp, artSeason, rawSplitMode, rawSplitInfo } from "../api/sheets.js";
 import { RAW_SPLIT_TEXT } from "../rawSplit.js";
+
+/* Заказы для расчёта потребности: 7 дней — готовая карта VM,
+   2 дня — два полных дня до сегодняшнего, без дополнительных API-запросов. */
+function demandMap(vm, n) {
+  if ((DP[n] || 7) === 7) return vm.orderMap || {};
+  const start = iso(Date.now() - 2 * 864e5);
+  const today = iso(Date.now());
+  const map = {};
+  const add = (art, size, qty) => {
+    const key = `${art || "—"} · ${size || "—"}`;
+    map[key] = (map[key] || 0) + qty;
+  };
+  for (const o of vm.allOrders || []) {
+    const date = vm.isOz ? (o.created_at || o.in_process_at || "").slice(0, 10) : (o.date || "").slice(0, 10);
+    if (date < start || date >= today) continue;
+    if (vm.isOz) (o.products || []).forEach(p => add(p.offer_id, "—", p.quantity || 1));
+    else add(o.supplierArticle, o.techSize, o.quantity || 1);
+  }
+  return map;
+}
 
 /* Бейдж на ГЛАВНОМ артикуле пула: сырьё показано здесь целиком. */
 function rawPoolBadge(art, sibs) {
@@ -29,13 +49,15 @@ export function deficitSummary(n) {
   const vm = VM[n];
   if (!vm) return null;
 
-  let wb = 0, sgp = 0, o7 = 0;
+  let wb = 0, sgp = 0, orders = 0;
+  const selectedOrders = demandMap(vm, n);
+  const periodDays = DP[n] || 7;
   const seen = new Set();
   const artList = [];
 
   for (const [key, v] of Object.entries(vm.arts)) {
     wb += v.total;
-    o7 += vm.orderMap[key] || 0;
+    orders += selectedOrders[key] || 0;
     if (!seen.has(v.art)) {
       seen.add(v.art);
       artList.push(v.art);
@@ -46,21 +68,29 @@ export function deficitSummary(n) {
   const raw = dedupRawTotal(artList);
 
   const total = wb + sgp + raw;
-  const drDay = o7 / 7;
+  const drDay = orders / periodDays;
   const need30 = Math.round(drDay * 30);
 
-  return { wb, sgp, raw, total, drDay: Math.round(drDay), need30, balance: total - need30 };
+  return { wb, sgp, raw, total, drDay: Math.round(drDay), need30, balance: total - need30, periodDays };
 }
 
-export function deficitHTML(n) {
+export function demandPeriodTog(n) {
+  const days = DP[n] || 7;
+  return `<span class="ctog" data-tip="Среднее число заказов в день для расчёта потребности, дефицита и запаса дней. Используются полные дни до сегодняшнего.">
+    <button class="${days === 7 ? "on" : ""}" onclick="App.setDeficitPeriod(${n},7)">Спрос: 7 дн.</button>
+    <button class="${days === 2 ? "on" : ""}" onclick="App.setDeficitPeriod(${n},2)">2 дн.</button>
+  </span>`;
+}
+
+export function deficitSummaryHTML(n) {
   const s = deficitSummary(n);
-  const cards = s ? `<div class="mg" style="grid-template-columns:repeat(4,1fr);margin-bottom:10px">
+  return s ? `<div class="mg" style="grid-template-columns:repeat(4,1fr);margin-bottom:10px">
     <div class="mc" style="border-top:3px solid var(--ink)">
       <div class="ml">Общий сток</div><div class="mv">${s.total.toLocaleString("ru")}</div>
       <div class="md" style="font-size:10px;color:var(--ink3)">FBW ${s.wb} · СГП ${s.sgp} · Сырьё ${s.raw}</div>
     </div>
     <div class="mc" style="border-top:3px solid var(--green)">
-      <div class="ml">Заказов в день (7д)</div><div class="mv g">${s.drDay}</div>
+      <div class="ml">Заказов в день (${s.periodDays}д)</div><div class="mv g">${s.drDay}</div>
     </div>
     <div class="mc" style="border-top:3px solid var(--amber)">
       <div class="ml">Потребность 30 дней</div><div class="mv a">${s.need30.toLocaleString("ru")}</div>
@@ -71,8 +101,10 @@ export function deficitHTML(n) {
         s.balance < 0 ? "−" + Math.abs(s.balance).toLocaleString("ru") : "✓ +" + s.balance.toLocaleString("ru")}</div>
     </div>
   </div>` : "";
+}
 
-  return `<div class="sec">${cards}
+export function deficitHTML(n) {
+  return `<div class="sec"><div id="defSummary${n}">${deficitSummaryHTML(n)}</div>
     <div class="sh">
       <span class="st">📦 Дефицит · запас · стоки</span>
       <span class="sm2" style="display:flex;gap:4px;flex-wrap:wrap">
@@ -81,6 +113,7 @@ export function deficitHTML(n) {
         ${statusLegend("ok", "21–45 дней — норма")}
         ${statusLegend("enough", "45–90 дней — достаточно")}
         ${statusLegend("over", "Больше 90 дней — залежался")}
+        <span id="dp${n}">${demandPeriodTog(n)}</span>
         <span id="drw${n}">${rawModeTog(n)}</span>
         <button class="b" style="padding:3px 9px;font-size:10px" onclick="App.togAllSizesD(${n})" data-tip="Раскрыть все артикулы до размеров или свернуть обратно">${allSizesOpen(n) ? "▲ Свернуть размеры" : "▼ Все размеры"}</button>
         <button class="b" style="padding:3px 9px;font-size:10px" onclick="App.exportXlsx(this,'Дефицит','deficit')" data-tip="Скачать в Excel — как на экране">⤓ Excel</button>
@@ -244,7 +277,9 @@ export function defTbl(n, opts) {
   const vm = VM[n];
   if (!vm) return '<div class="em">Нет данных</div>';
 
-  const { arts, orderMap, mskWhs } = vm;
+  const { arts, mskWhs } = vm;
+  const orderMap = demandMap(vm, n);
+  const periodDays = DP[n] || 7;
   const totalO7 = Object.values(orderMap).reduce((a, b) => a + b, 0);
 
   /* FBS-остатки (склад продавца) — справочно. Ключ как в arts: "арт · размер". */
@@ -332,7 +367,7 @@ export function defTbl(n, opts) {
     const br = getBuyrate(art);
     const { sgp, raw } = getStocksForArt(art);
     const total = g.stk + sgp + raw;
-    const dr = g.o7 / 7;
+    const dr = g.o7 / periodDays;
     const need = Math.round(dr * 30);
     const effDr = dr * br.val;
     const fbsArt = fbsByArt[art.toLowerCase()] || 0;
@@ -401,7 +436,7 @@ export function defTbl(n, opts) {
     ${THF("СГП", "Готовая продукция — лист Остатки сводная new, артикулы с префиксом «СГП »", "th-sgp")}
     ${THF("Сырьё", "Полуфабрикаты — лист Остатки сводная new. Общий пул сырья на несколько артикулов ВБ показан у первого (наименьший номер), остальным «—». Nobrand суммируется", "th-raw")}
     <th class="th-total" style="text-align:center;border-right:2px solid #C7BFB0" data-tip="ВБ + СГП + Сырьё">Общий</th>
-    ${TH("o7", "Зак/день", "Среднее число заказов в день за 7 дней", "th-need")}
+    ${TH("o7", "Зак/день", `Среднее число заказов в день за ${periodDays} полных дней до сегодняшнего`, "th-need")}
     ${THF("Мес. потр.", "Потребность на 30 дней при текущем темпе заказов", "th-need")}
     ${THF("Доля", "Доля размера в заказах артикула / доля артикула в общих заказах", "th-need")}
     ${TH("def", "Дефицит", "Потребность 30 дней минус общий сток. ✓ — запаса хватает", "th-need")}
@@ -452,7 +487,7 @@ export function defTbl(n, opts) {
     for (const s of [...r.sizes].sort((x, y) => szCmp(x.sz, y.sz))) {
       const { sgp, raw } = getStocksForSz(r.art, s.sz);
       const total = s.total + sgp + raw;
-      const dr = s.o7 / 7;
+      const dr = s.o7 / periodDays;
       const need = Math.round(dr * 30);
       const def = Math.max(0, need - total);
       const eff = dr * r.br.val;
@@ -493,3 +528,4 @@ export function defTbl(n, opts) {
 
   return `<table><thead>${head}</thead><tbody>${trs || '<tr><td class="em" colspan="15">Нет данных</td></tr>'}${more}</tbody></table>`;
 }
+

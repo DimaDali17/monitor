@@ -1,5 +1,5 @@
 /* ── Версия ── */
-export const VERSION = "2026-12-07 demand-price-1";
+export const VERSION = "2026-12-07 deficit-demand-2d-1";
 
 /* ── Воркер ──
    Единственный адрес, который нужно здесь править. Дашборд лежит на
@@ -64,4 +64,5 @@ export const CSV_FACT_2 = "https://docs.google.com/spreadsheets/d/e/2PACX-1vRHmD
 
 /* Реклама: цели на графиках блока «Эффективность рекламы» */
 export const ADS_DRR_TARGET = 5;                        /* цель ДРР, % */
+
 

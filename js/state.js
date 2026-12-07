@@ -18,6 +18,7 @@ export const EXA = { 1: false, 2: false, 3: false }; /* внимание по о
 
 /* Дефицит: «Запас дней» с сырьём (true, по умолчанию) или без сырья (только FBW+СГП) */
 export const DRW = { 1: true, 2: true, 3: true };
+export const DP = { 1: 7, 2: 7, 3: 7 }; /* Период среднего спроса для дефицита: 7 или 2 полных дня */
 
 /* Открытые артикулы (аккордеон по размерам) */
 export const OA = { 1: new Set(), 2: new Set(), 3: new Set() };  /* остатки */
@@ -69,5 +70,6 @@ export const CONSO = { expandOrders: false, log: [] };
 
 export const cabName = (n) => (n === 1 ? "Easyform" : n === 2 ? "EZFR" : n === 3 ? "Ozon" : "Консолидация");
 export const cabShort = (n) => (n === 1 ? "EF" : n === 2 ? "EZFR" : "Ozon");
+
 
 
