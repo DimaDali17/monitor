@@ -8,7 +8,6 @@ import { WORKER } from "../js/config.js";
 const CAB = 1;
 const MP = "https://marketplace-api.wildberries.ru";
 const SUPPLY_NAMES = ["Москва", "Казань", "Пятигорск", "Екатеринбург", "Новосибирск"];
-const GROUPS = [...SUPPLY_NAMES, "Другие склады"];
 const STATE_VERSION = 2;
 const WAREHOUSE_ALIASES = {
   Москва: ["москва", "мск"], Казань: ["казань", "кзн"],
@@ -38,15 +37,11 @@ const yesterday = localDate(Date.now() - 86400000);
 await login(DASH_PASSWORD);
 const createdDay = (value) => value ? localDate(Date.parse(value)) : "";
 const startOfWatch = (day) => Date.parse(`${day}T07:00:00Z`); // 10:00 Moscow
-const warehouseGroup = (value) => {
+const knownWarehouse = (value) => {
   const text = String(value || "").toLocaleLowerCase("ru-RU");
-  return SUPPLY_NAMES.find((name) => WAREHOUSE_ALIASES[name].some((alias) => text.includes(alias))) || "Другие склады";
+  return SUPPLY_NAMES.find((name) => WAREHOUSE_ALIASES[name].some((alias) => text.includes(alias))) || null;
 };
-const humanDuration = (ms) => {
-  const mins = Math.max(0, Math.round(ms / 60000));
-  const hours = Math.floor(mins / 60), rest = mins % 60;
-  return hours ? `${hours} ч${rest ? ` ${rest} мин` : ""}` : `${rest} мин`;
-};
+const roundedHours = (ms) => `${Math.max(0, Math.round(ms / 3600000))} ч`;
 async function wb(method, route, body) {
   const url = `${WORKER}/?cab=${CAB}&url=${encodeURIComponent(MP + route)}`;
   const response = await fetch(url, {
@@ -73,14 +68,8 @@ async function telegram(text) {
 const prior = (() => {
   try { return JSON.parse(fs.readFileSync(STATE_PATH, "utf8")); } catch { return {}; }
 })();
-const previousSnapshot = Object.fromEntries(GROUPS.map((name) => [name, []]));
-for (const [oldGroup, rows] of Object.entries(prior.snapshot || {})) {
-  for (const row of rows || []) {
-    const group = GROUPS.includes(oldGroup) ? oldGroup : warehouseGroup(row.name || oldGroup);
-    previousSnapshot[group].push(row);
-  }
-}
-for (const rows of Object.values(previousSnapshot)) rows.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+const previousRows = Object.values(prior.snapshot || {}).flatMap((rows) => rows || []);
+const previousById = new Map(previousRows.map((row) => [String(row.id), row]));
 const supplies = [];
 let supplyNext = 0;
 for (let page = 0; page < 20; page++) {
@@ -91,6 +80,16 @@ for (let page = 0; page < 20; page++) {
   supplyNext = next;
 }
 const yesterdaySupplies = supplies.filter((s) => createdDay(s.createdAt) === yesterday && s.id);
+const officesResult = await wb("GET", "/api/v3/offices");
+const officesById = new Map((Array.isArray(officesResult) ? officesResult : []).map((office) => [String(office.id), office]));
+const warehouseForSupply = (supply) => {
+  const office = officesById.get(String(supply.destinationOfficeId));
+  const rawName = [office?.city, office?.name, supply.warehouseName, supply.warehouse?.name].filter(Boolean).join(" ");
+  const known = knownWarehouse(rawName) || knownWarehouse(supply.name);
+  if (known) return known;
+  if (office?.name) return office.city ? `${office.city} · ${office.name}` : office.name;
+  return String(supply.warehouseName || supply.warehouse?.name || "Склад не определён").trim();
+};
 const idsBySupply = new Map();
 const allOrderIds = [];
 for (const supply of yesterdaySupplies) {
@@ -115,21 +114,35 @@ for (const supply of yesterdaySupplies) {
   const id = String(supply.id);
   const ids = idsBySupply.get(id) || [];
   const orders = ids.map((orderId) => byOrder.get(orderId)).filter(Boolean);
-  const rawName = supply.warehouseName || supply.warehouse?.name || supply.name || "";
-  const name = warehouseGroup(rawName);
-  const allSorted = orders.length > 0 && orders.every((o) => OK_WB_STATUSES.has(String(o.wbStatus || o.status?.wbStatus || "").toLowerCase()));
+  const name = warehouseForSupply(supply);
+  const processedCount = ids.filter((orderId) => {
+    const order = byOrder.get(orderId);
+    return order && OK_WB_STATUSES.has(String(order.wbStatus || order.status?.wbStatus || "").toLowerCase());
+  }).length;
+  const orderCount = ids.length || orders.length;
+  const unprocessedCount = Math.max(0, orderCount - processedCount);
+  const unprocessedPercent = unprocessedCount && orderCount
+    ? Math.max(1, Math.round(unprocessedCount * 100 / orderCount))
+    : 0;
+  const allSorted = orderCount > 0 && unprocessedCount === 0;
   const done = supply.done === true || !!supply.closedAt;
   const status = allSorted ? "Поставка в обработке" : done ? "Передано в доставку" : "Сборка";
-  const row = { id, name, orderCount: ids.length || orders.length, status };
+  const row = { id, name, orderCount, unprocessedCount, unprocessedPercent, status };
   if (!rowsByWarehouse.has(name)) rowsByWarehouse.set(name, []);
   rowsByWarehouse.get(name).push(row);
 }
 
+const warehouseNames = [...new Set([...SUPPLY_NAMES, ...rowsByWarehouse.keys()])];
+warehouseNames.sort((a, b) => {
+  const ai = SUPPLY_NAMES.indexOf(a), bi = SUPPLY_NAMES.indexOf(b);
+  if (ai >= 0 || bi >= 0) return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
+  return a.localeCompare(b, "ru-RU");
+});
 const snapshot = {};
-for (const name of GROUPS) {
+for (const name of warehouseNames) {
   const rows = rowsByWarehouse.get(name) || [];
   snapshot[name] = rows.map((row) => {
-    const old = previousSnapshot[name].find((x) => x.id === row.id);
+    const old = previousById.get(row.id);
     const processing = row.status === "Поставка в обработке";
     return {
       ...row,
@@ -144,26 +157,27 @@ const firstSnapshot = !prior.day || prior.day !== yesterday;
 const forceReport = process.env.FORCE_REPORT === "true";
 const changed = forceReport || firstSnapshot
   ? true
-  : GROUPS.some((name) => JSON.stringify(previousSnapshot[name].map(({ id, status }) => ({ id, status }))) !==
-    JSON.stringify((snapshot[name] || []).map(({ id, status }) => ({ id, status })).sort((a, b) => String(a.id).localeCompare(String(b.id)))));
+  : JSON.stringify(previousRows.map(({ id, name, status, unprocessedPercent, orderCount }) => ({ id, name, status, unprocessedPercent, orderCount })).sort((a, b) => String(a.id).localeCompare(String(b.id)))) !==
+    JSON.stringify(Object.values(snapshot).flat().map(({ id, name, status, unprocessedPercent, orderCount }) => ({ id, name, status, unprocessedPercent, orderCount })).sort((a, b) => String(a.id).localeCompare(String(b.id))));
 
 if (changed) {
   const now = Date.now();
   const formatRow = (name, row) => {
-    const old = previousSnapshot[name].find((x) => x.id === row.id);
-    const newlyProcessing = !firstSnapshot && row.status === "Поставка в обработке" && old?.status !== row.status;
+    const old = previousById.get(row.id);
+    const newlyProcessing = !firstSnapshot && row.unprocessedCount === 0 && old?.unprocessedCount > 0;
     const elapsed = newlyProcessing
-      ? ` (≈${humanDuration((row.processingSeenAt || now) - startOfWatch(localDate(now)))} от 10:00)`
+      ? ` (≈${roundedHours((row.processingSeenAt || now) - startOfWatch(localDate(now)))})`
       : "";
     const shortId = String(row.id).slice(-4);
     const status = row.status === "Поставка в обработке" ? "В обработке" : row.status;
-    return `№${shortId} · ${row.orderCount} зак. · ${status}${elapsed}`;
+    const icon = row.unprocessedCount === 0 && row.orderCount > 0 ? "✅" : "⚠️";
+    const progress = row.unprocessedCount > 0 ? ` (${row.unprocessedPercent}% не отсортировано)` : "";
+    return `${icon} №${shortId} · ${row.orderCount} зак. · ${status}${progress}${elapsed}`;
   };
-  const lines = GROUPS.map((name) => {
+  const lines = warehouseNames.map((name) => {
     const rows = snapshot[name];
-    if (!rows.length && name !== "Другие склады") return `${name}: нет поставки`;
-    if (!rows.length) return "";
-    return `${name}: ${rows.map((row) => formatRow(name, row)).join("; ")}`;
+    if (!rows.length) return `${name} · нет поставки`;
+    return `${name} · ${rows.length} ${rows.length === 1 ? "поставка" : "поставки"}\n${rows.map((row) => formatRow(name, row)).join("\n")}`;
   });
   const dateLabel = yesterday.slice(8, 10) + "." + yesterday.slice(5, 7);
   const clock = new Intl.DateTimeFormat("ru-RU", { timeZone: MSK, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(now));
