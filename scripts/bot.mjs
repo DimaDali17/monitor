@@ -4,7 +4,7 @@
 
    node scripts/bot.mjs morning  — сводка за вчера + «срочно на ВБ» (дефицит) + «закончилось на FBS»
    node scripts/bot.mjs fbs      — только «закончилось на FBS» (каждый час 4:00–0:00 МСК)
-   node scripts/bot.mjs drop     — резкое падение заказов сегодня к этому часу
+   node scripts/bot.mjs drop     — служебный режим проверки поставок (без уведомления о падении заказов)
    node scripts/bot.mjs urgent    — только «Срочно на ВБ» (в morning входит)
    node scripts/bot.mjs supplies  — только поставки (в fbs/morning/drop входит — каждый час)
    node scripts/bot.mjs penalties — только «Удержания и замеры WB» (в morning входит)
@@ -276,7 +276,7 @@ if (MODE === "morning" || MODE === "fbs") {
   let prev = null;
   try { prev = JSON.parse(fs.readFileSync(STATE, "utf8")); } catch { /* первый запуск */ }
   const next = { at: new Date().toISOString(), cabs: { ...(prev?.cabs || {}) }, zero: { ...(prev?.zero || {}) } };
-  const gone = [], again = [], weekLeft = [];
+  const gone = [], weekLeft = [];
   /* Понедельник 10:00 (morning) — итог недели по FBS: что так и не пополнили. После итога про это молчим. */
   const isMonMorning = MODE === "morning" && new Date(Date.now() + 3 * 3600e3).getUTCDay() === 1;
   const FBS_MIN_HAVE = 10;  /* меньше 10 шт СГП + сырья у размера — пополнять толком нечем, не пишем */
@@ -322,21 +322,20 @@ if (MODE === "morning" || MODE === "fbs") {
     }
     next.cabs[n] = snap;
     if (!old) continue;
-    /* Память о нулях: ключ → { since: когда стал 0, last: когда последний раз писали,
-       al: писали ли вообще, reps: сколько было повторов, wk: попал в итог недели }.
-       Стал 0 — пишем сразу. Через сутки всё ещё 0 — ОДИН повтор. Дальше молчим; в понедельник 10:00 —
-       итог «так и не пополнили», после него молчим совсем. Пополнили (>0) или правило/спрос пропали — забываем. */
+    /* Память о нулях: ключ → { since, last, al, wk }.
+       При переходе в 0 пишем один раз; повторные напоминания отключены.
+       По понедельникам остаётся отдельный итог «так и не пополнили». Пополнили (>0) или правило/спрос пропали — забываем. */
     const zm = (next.zero[n] ||= {});
     const nowMs = Date.now(), nowIso = new Date(nowMs).toISOString();
-    const byArt = {}, rep = {}, wk = {};
+    const byArt = {}, wk = {};
     const EPOCH = new Date(0).toISOString();
     for (const [k, q] of Object.entries(snap)) {
       if (q > 0) { delete zm[k]; continue; }
       const [art, sz, w] = k.split("|");
       if (isStopped(art, n) || isStoppedSize(art, sz, n)) { delete zm[k]; continue; }   /* стоп-артикул или стоп-размер — молчим */
-      /* Пополнить нечем: СГП + сырьё у размера меньше FBS_MIN_HAVE шт (1–2 шт, ноль и минусы считаем как 0) —
-         не пишем ни «закончилось», ни повтор. Ноль запоминаем; как только станет ≥ FBS_MIN_HAVE,
-         а на FBS всё ещё 0 — сразу придёт повтор. */
+      /* Пополнить нечем: СГП + сырьё у размера меньше FBS_MIN_HAVE шт —
+         не пишем «закончилось». Ноль запоминаем; если запаса станет достаточно, а на FBS останется 0,
+         отправим одно уведомление о закончившемся товаре. */
       const have = sz && n !== 3 ? getStocksForSz(art, sz) : getStocksForArt(art);
       if ((+have.sgp || 0) + (+have.raw || 0) < FBS_MIN_HAVE) {
         if (!zm[k]) zm[k] = { since: old[k] > 0 ? nowIso : null, last: new Date(0).toISOString() };
@@ -359,9 +358,6 @@ if (MODE === "morning" || MODE === "fbs") {
       } else if (isMonMorning && z.al && (z.reps >= 1 || nowMs - Date.parse(z.last) >= REPEAT_H * 3600e3)) {
         z.wk = true;                                       /* итог недели: так и не пополнили — и забываем */
         ((wk[art] ||= {})[w] ||= []).push({ sz, days: daysZ(z) });
-      } else if (z.reps < 1 && nowMs - Date.parse(z.last) >= REPEAT_H * 3600e3) {
-        z.last = nowIso; z.al = true; z.reps = (z.reps || 0) + 1;      /* один повтор через сутки */
-        ((rep[art] ||= {})[w] ||= []).push({ sz, days: daysZ(z) });
       }
     }
     for (const k of Object.keys(zm)) if (!(k in snap)) delete zm[k];
@@ -371,14 +367,6 @@ if (MODE === "morning" || MODE === "fbs") {
       return `• <code>${esc(art)}</code> — ${where}`;
     });
     if (lines.length) gone.push(`\n<b>${cabName(n)}</b>\n` + cap(lines).join("\n"));
-    const rlines = Object.entries(rep).map(([art, ws]) => {
-      const dmax = Math.max(0, ...Object.values(ws).flat().map((x) => x.days || 0));
-      const ago = dmax >= 1 ? ` · 0 уже ${dmax} дн.` : "";
-      if (n === 3) return `• <code>${esc(art)}</code> — FBS 0${ago}`;
-      const where = Object.entries(ws).map(([w, xs]) => xs.some((x) => x.sz) ? `${w} (${xs.map((x) => esc(x.sz)).join(", ")})` : w).join(", ");
-      return `• <code>${esc(art)}</code> — ${where}${ago}`;
-    });
-    if (rlines.length) again.push(`\n<b>${cabName(n)}</b>\n` + cap(rlines).join("\n"));
     const wlines = Object.entries(wk).map(([art, ws]) => {
       const dmax = Math.max(0, ...Object.values(ws).flat().map((x) => x.days || 0));
       const ago = dmax >= 1 ? ` · 0 уже ${dmax} дн.` : "";
@@ -391,53 +379,7 @@ if (MODE === "morning" || MODE === "fbs") {
   fs.mkdirSync(STATE.replace(/\/[^/]*$/, ""), { recursive: true });
   fs.writeFileSync(STATE, JSON.stringify(next));
   if (gone.length) msgs.push(`🔴 <b>Закончилось на FBS</b>\n` + gone.join("\n"));
-  if (again.length) msgs.push(`🔁 <b>Повтор: всё ещё 0 на FBS</b> (прошли сутки с сообщения, не пополнили)\n` + again.join("\n"));
   if (weekLeft.length) msgs.push(`📋 <b>Итог недели: так и не пополнили FBS</b>\n` + weekLeft.join("\n") + `\n\nБольше про эти позиции не напоминаем — до следующего обнуления.`);
-}
-
-if (MODE === "drop") {
-  /* ── 5. Падение заказов: сегодня к этому часу против среднего за 7 прошлых дней к тому же часу.
-     Даты заказов WB — московское время без пояса, сравниваем строками. ── */
-  const msk = new Date(Date.now() + 3 * 3600e3).toISOString();       /* «сейчас» по Москве */
-  const today = msk.slice(0, 10), hhmm = msk.slice(11, 16);
-  const days = [...Array(7)].map((_, i) => new Date(Date.now() + 3 * 3600e3 - (i + 1) * 864e5).toISOString().slice(0, 10));
-  const MIN_EXPECTED = 6;    /* артикул обычно продаёт к этому часу хотя бы столько */
-  const DROP = 0.4;          /* сегодня ≤ 40% от обычного — тревога */
-
-  const drops = [];
-  for (const n of [1, 2]) {
-    const d = D[n];
-    if (!d) continue;
-    const cnt = {};   /* арт → { day → шт к этому часу } */
-    let totToday = 0, totPast = 0;
-    for (const o of d.allOrders || []) {
-      const day = (o.date || "").slice(0, 10), t = (o.date || "").slice(11, 16);
-      if (t > hhmm) continue;
-      if (day !== today && !days.includes(day)) continue;
-      const q = o.quantity || 1;
-      ((cnt[o.supplierArticle] ||= {})[day] = (cnt[o.supplierArticle][day] || 0) + q);
-      if (day === today) totToday += q; else totPast += q;
-    }
-    const lines = [];
-    for (const [art, byDay] of Object.entries(cnt)) {
-      const expected = days.reduce((s, dd) => s + (byDay[dd] || 0), 0) / 7;
-      const now = byDay[today] || 0;
-      if (expected >= MIN_EXPECTED && now <= expected * DROP && !isStopped(art, n)) lines.push({ art, now, expected });
-    }
-    lines.sort((a, b) => b.expected - a.expected);
-    const avgTot = totPast / 7;
-    const cabDrop = avgTot >= 20 && totToday <= avgTot * (1 - 0.3);   /* весь кабинет −30% и больше */
-    if (!lines.length && !cabDrop) continue;
-    drops.push(`<b>${cabName(n)}</b>` +
-      (cabDrop ? ` — всего ${totToday} заказов против обычных ~${Math.round(avgTot)} (${Math.round((totToday / avgTot - 1) * 100)}%)` : "") +
-      (lines.length ? "\n" + cap(lines.map((x) => `• <code>${esc(x.art)}</code> — ${x.now} вместо обычных ~${Math.round(x.expected)}`)).join("\n") : ""));
-  }
-  if (drops.length) msgs.push({
-    link: false,
-    /* Срабатывает при :00 и :30: сохраняем только первое уведомление за день. */
-    dedupeKey: `drop:${today}`,
-    text: `📉 <b>Заказы упали — сегодня к ${hhmm}</b>\nСравнение со средним за 7 дней к тому же часу. Проверьте карточку, цену, остатки по размерам.\n\n` + drops.join("\n\n"),
-  });
 }
 
 /* ── Удержания и замеры WB (габариты, замеры склада, подмены, самовыкупы, маркировка) — раз в день ── */
