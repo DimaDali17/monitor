@@ -21,11 +21,55 @@ async function lib() {
 /* Достаём строки из <table>. Служебная строка с кнопкой «Все N»
    в файл не идёт; треугольники ▶/▼ и стрелки сортировки срезаем. */
 function cellVal(c) {
-  let t = (c.innerText || "").replace(/\s+/g, " ").trim();
+  const clean = c.cloneNode(true);
+  clean.querySelectorAll(".buyrate,.def-export-meta").forEach((el) => el.remove());
+  let t = (clean.innerText || "").replace(/\s+/g, " ").trim();
   t = t.replace(/^[▶▼]\s*/, "").replace(/\s*[↕↑↓]$/, "");
   const num = t.replace(/\u00a0/g, "").replace(/\s/g, "");
   if (/^-?\d+$/.test(num)) return Number(num);
   return t;
+}
+
+/* В Excel выносим справочные бейджи из артикула и сырья в отдельные колонки. */
+function deficitExportTable(table) {
+  const copy = table.cloneNode(true);
+  const [top, bottom] = copy.querySelectorAll("thead tr");
+  if (!top || !bottom) return copy;
+
+  const artHead = top.querySelector('th[rowspan="2"]');
+  if (!artHead) return copy;
+  const buyHead = document.createElement("th");
+  buyHead.rowSpan = 2;
+  buyHead.textContent = "Выкуп %";
+  artHead.after(buyHead);
+
+  const rawGroup = top.querySelector(".thg-raw");
+  const rawHead = bottom.querySelector(".th-raw");
+  if (rawGroup && rawHead) {
+    rawGroup.colSpan = 2;
+    const metaHead = document.createElement("th");
+    metaHead.textContent = "Метка";
+    rawHead.after(metaHead);
+  }
+
+  copy.querySelectorAll("tbody tr.ar-row, tbody tr.sz-row").forEach((row) => {
+    const cells = [...row.cells];
+    if (!cells.length) return;
+    const isArticle = row.classList.contains("ar-row");
+    const buyRate = isArticle ? cells[0].querySelector(".buyrate")?.innerText.trim() || "" : "";
+    const buyCell = document.createElement("td");
+    buyCell.textContent = buyRate;
+    buyCell.style.textAlign = "center";
+    cells[0].after(buyCell);
+
+    const rawCell = cells[4];
+    if (!rawCell) return;
+    const rawMeta = rawCell.querySelector(".def-export-meta")?.dataset.export || "";
+    const metaCell = document.createElement("td");
+    metaCell.textContent = rawMeta;
+    rawCell.after(metaCell);
+  });
+  return copy;
 }
 
 /* Раскладываем таблицу в сетку с учётом colspan/rowspan — иначе двухъярусная
@@ -69,7 +113,8 @@ export async function exportBlock(btn, sheetName, fileBase, tableOverride = null
 
   try {
     const x = await lib();
-    const rows = readTable(table);
+    const exportTable = fileBase === "deficit" ? deficitExportTable(table) : table;
+    const rows = readTable(exportTable);
     if (!rows.length) { alert("В таблице нет строк"); return; }
 
     const ws = x.utils.aoa_to_sheet(rows);

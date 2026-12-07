@@ -32,16 +32,16 @@ function rawPoolBadge(art, sibs) {
   const sp = rawSplitInfo(art);
   if (sp) {
     const tip = `Доля общего пула «${sp.group}» по: ${sp.how} — ${sp.pct}%. Переключить — «Сырьё: Пул / Пропорции / Инвентаризация» в шапке дефицита.`;
-    return `<span style="font-size:9px;color:var(--raw);border:1px dashed var(--raw);border-radius:3px;padding:0 3px;margin-left:4px;vertical-align:middle;cursor:help" data-tip="${esc(tip)}">${sp.pct}%</span>`;
+    return `<span class="def-export-meta" data-export="${esc(`доля ${sp.pct}%`)}" style="font-size:9px;color:var(--raw);border:1px dashed var(--raw);border-radius:3px;padding:0 3px;margin-left:4px;vertical-align:middle;cursor:help" data-tip="${esc(tip)}">${sp.pct}%</span>`;
   }
   const members = [art, ...sibs.map(artDisp)].join(", ");
   const tip = "Весь остаток общего пула сырья показан здесь. Пул делят артикулы: " + esc(members) + ".";
-  return `<span style="font-size:9px;color:var(--raw);border:1px solid var(--raw);border-radius:3px;padding:0 3px;margin-left:4px;vertical-align:middle;cursor:help" data-tip="${tip}">пул</span>`;
+  return `<span class="def-export-meta" data-export="пул" style="font-size:9px;color:var(--raw);border:1px solid var(--raw);border-radius:3px;padding:0 3px;margin-left:4px;vertical-align:middle;cursor:help" data-tip="${tip}">пул</span>`;
 }
 /* «—» у СПУТНИКА: сырьё пула у главного артикула. */
 function rawPoolDash(primaryLower) {
   const tip = "Сырьё общего пула показано у артикула " + esc(artDisp(primaryLower)) + " (первый по номеру).";
-  return `<span style="cursor:help;border-bottom:1px dotted var(--ink3)" data-tip="${tip}">—</span>`;
+  return `<span class="def-export-meta" data-export="${esc(`пул у ${artDisp(primaryLower)}`)}" style="cursor:help;border-bottom:1px dotted var(--ink3)" data-tip="${tip}">—</span>`;
 }
 
 /* ── Сводные карточки над таблицей ── */
