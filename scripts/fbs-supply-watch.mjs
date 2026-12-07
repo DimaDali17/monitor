@@ -8,6 +8,13 @@ import { WORKER } from "../js/config.js";
 const CAB = 1;
 const MP = "https://marketplace-api.wildberries.ru";
 const SUPPLY_NAMES = ["Москва", "Казань", "Пятигорск", "Екатеринбург", "Новосибирск"];
+const GROUPS = [...SUPPLY_NAMES, "Другие склады"];
+const STATE_VERSION = 2;
+const WAREHOUSE_ALIASES = {
+  Москва: ["москва", "мск"], Казань: ["казань", "кзн"],
+  Пятигорск: ["пятигорск", "пятиг", "птг"], Екатеринбург: ["екатеринбург", "екб"],
+  Новосибирск: ["новосибирск", "новосиб", "нск"],
+};
 const OK_WB_STATUSES = new Set(["sorted", "sold", "ready_for_pickup", "canceled", "canceled_by_client", "declined_by_client"]);
 const MSK = "Europe/Moscow";
 const STATE_PATH = process.env.BOT_STATE || ".bot-state/fbs-supply-watch.json";
@@ -31,6 +38,10 @@ const yesterday = localDate(Date.now() - 86400000);
 await login(DASH_PASSWORD);
 const createdDay = (value) => value ? localDate(Date.parse(value)) : "";
 const startOfWatch = (day) => Date.parse(`${day}T07:00:00Z`); // 10:00 Moscow
+const warehouseGroup = (value) => {
+  const text = String(value || "").toLocaleLowerCase("ru-RU");
+  return SUPPLY_NAMES.find((name) => WAREHOUSE_ALIASES[name].some((alias) => text.includes(alias))) || "Другие склады";
+};
 const humanDuration = (ms) => {
   const mins = Math.max(0, Math.round(ms / 60000));
   const hours = Math.floor(mins / 60), rest = mins % 60;
@@ -62,6 +73,14 @@ async function telegram(text) {
 const prior = (() => {
   try { return JSON.parse(fs.readFileSync(STATE_PATH, "utf8")); } catch { return {}; }
 })();
+const previousSnapshot = Object.fromEntries(GROUPS.map((name) => [name, []]));
+for (const [oldGroup, rows] of Object.entries(prior.snapshot || {})) {
+  for (const row of rows || []) {
+    const group = GROUPS.includes(oldGroup) ? oldGroup : warehouseGroup(row.name || oldGroup);
+    previousSnapshot[group].push(row);
+  }
+}
+for (const rows of Object.values(previousSnapshot)) rows.sort((a, b) => String(a.id).localeCompare(String(b.id)));
 const supplies = [];
 let supplyNext = 0;
 for (let page = 0; page < 20; page++) {
@@ -97,68 +116,60 @@ for (const supply of yesterdaySupplies) {
   const ids = idsBySupply.get(id) || [];
   const orders = ids.map((orderId) => byOrder.get(orderId)).filter(Boolean);
   const rawName = supply.warehouseName || supply.warehouse?.name || supply.name || "";
-  const aliases = {
-    Москва: ["москва", "мск"], Казань: ["казань"], Пятигорск: ["пятигорск", "пятиг"],
-    Екатеринбург: ["екатеринбург", "екб"], Новосибирск: ["новосибирск", "новосиб"],
-  };
-  const normalizedName = String(rawName).toLocaleLowerCase("ru-RU");
-  const expected = SUPPLY_NAMES.find((x) => aliases[x].some((alias) => normalizedName.includes(alias)));
-  const name = expected || String(rawName || "Склад не определён");
+  const name = warehouseGroup(rawName);
   const allSorted = orders.length > 0 && orders.every((o) => OK_WB_STATUSES.has(String(o.wbStatus || o.status?.wbStatus || "").toLowerCase()));
   const done = supply.done === true || !!supply.closedAt;
   const status = allSorted ? "Поставка в обработке" : done ? "Передано в доставку" : "Сборка";
   const row = { id, name, orderCount: ids.length || orders.length, status };
-  const key = expected || name;
-  if (!rowsByWarehouse.has(key)) rowsByWarehouse.set(key, []);
-  rowsByWarehouse.get(key).push(row);
+  if (!rowsByWarehouse.has(name)) rowsByWarehouse.set(name, []);
+  rowsByWarehouse.get(name).push(row);
 }
 
 const snapshot = {};
-for (const name of SUPPLY_NAMES) {
+for (const name of GROUPS) {
   const rows = rowsByWarehouse.get(name) || [];
   snapshot[name] = rows.map((row) => {
-    const old = prior.snapshot?.[name]?.find((x) => x.id === row.id);
+    const old = previousSnapshot[name].find((x) => x.id === row.id);
     const processing = row.status === "Поставка в обработке";
-    const firstPoll = !prior.day || prior.day !== yesterday;
     return {
       ...row,
-      sinceStart: processing
-        ? (old?.status === "Поставка в обработке" ? old.sinceStart : Date.now())
+      processingSeenAt: processing
+        ? (old?.status === "Поставка в обработке" ? old.processingSeenAt : Date.now())
         : null,
-      atFirstPoll: processing && (old?.status === "Поставка в обработке" ? !!old.atFirstPoll : firstPoll),
     };
   });
 }
 
-const changed = !prior.day || prior.day !== yesterday
+const firstSnapshot = !prior.day || prior.day !== yesterday;
+const changed = firstSnapshot
   ? true
-  : SUPPLY_NAMES.some((name) => JSON.stringify((prior.snapshot?.[name] || []).map(({ id, status }) => ({ id, status }))) !==
-    JSON.stringify((snapshot[name] || []).map(({ id, status }) => ({ id, status }))));
+  : GROUPS.some((name) => JSON.stringify(previousSnapshot[name].map(({ id, status }) => ({ id, status }))) !==
+    JSON.stringify((snapshot[name] || []).map(({ id, status }) => ({ id, status })).sort((a, b) => String(a.id).localeCompare(String(b.id)))));
 
 if (changed) {
   const now = Date.now();
-  const firstSnapshot = !prior.day || prior.day !== yesterday;
   const formatRow = (name, row) => {
-    const elapsed = row.status === "Поставка в обработке"
-        ? row.atFirstPoll
-          ? ` (уже было при первом опросе; не позже ${humanDuration(now - startOfWatch(localDate(now)))} после 10:00)`
-          : ` (≈${humanDuration((row.sinceStart || now) - startOfWatch(localDate(now)))} с 10:00)`
+    const old = previousSnapshot[name].find((x) => x.id === row.id);
+    const newlyProcessing = !firstSnapshot && row.status === "Поставка в обработке" && old?.status !== row.status;
+    const elapsed = newlyProcessing
+      ? ` (≈${humanDuration((row.processingSeenAt || now) - startOfWatch(localDate(now)))} от 10:00)`
       : "";
-    return `${name} · поставка ${row.id} · ${row.orderCount} зак. — ${row.status}${elapsed}`;
+    const shortId = String(row.id).slice(-4);
+    const status = row.status === "Поставка в обработке" ? "В обработке" : row.status;
+    return `№${shortId} · ${row.orderCount} зак. · ${status}${elapsed}`;
   };
-  const lines = SUPPLY_NAMES.map((name) => {
+  const lines = GROUPS.map((name) => {
     const rows = snapshot[name];
-    if (!rows.length) return `${name} — поставка за вчера не найдена`;
-    return rows.map((row) => formatRow(name, row)).join("\n");
+    if (!rows.length && name !== "Другие склады") return `${name}: нет поставки`;
+    if (!rows.length) return "";
+    return `${name}: ${rows.map((row) => formatRow(name, row)).join("; ")}`;
   });
-  for (const [name, rows] of rowsByWarehouse) {
-    if (SUPPLY_NAMES.includes(name)) continue;
-    for (const row of rows) lines.push(formatRow(name, row));
-  }
   const dateLabel = yesterday.slice(8, 10) + "." + yesterday.slice(5, 7);
-  await telegram(`📦 FBS ИП1 · поставки от ${dateLabel}${firstSnapshot ? " · старт наблюдения" : ""}\n${lines.join("\n")}`);
+  const clock = new Intl.DateTimeFormat("ru-RU", { timeZone: MSK, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(now));
+  const header = `📦 FBS ИП1 · ${dateLabel} · с 10:00${firstSnapshot ? ` · первый опрос ${clock}` : ""}`;
+  await telegram([header, ...lines.filter(Boolean)].join("\n"));
 }
 
 fs.mkdirSync(path.dirname(STATE_PATH), { recursive: true });
-fs.writeFileSync(STATE_PATH, JSON.stringify({ day: yesterday, snapshot }));
+fs.writeFileSync(STATE_PATH, JSON.stringify({ version: STATE_VERSION, day: yesterday, snapshot }));
 console.log(changed ? "Отправлен единый статус по пяти складам" : "Статусы не изменились; уведомление не отправлялось");
