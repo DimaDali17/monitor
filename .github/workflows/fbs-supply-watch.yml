@@ -1,9 +1,6 @@
 name: Статусы поставок FBS ИП1
 
 on:
-  schedule:
-    # 10:00–23:30 по Москве, каждые 30 минут (GitHub cron в UTC).
-    - cron: "0,30 7-20 * * *"
   workflow_dispatch:
     inputs:
       force_report:
@@ -48,4 +45,3 @@ jobs:
         with:
           path: .bot-state/fbs-supply-watch
           key: fbs-supply-watch-${{ github.run_id }}-${{ github.run_attempt }}
-
