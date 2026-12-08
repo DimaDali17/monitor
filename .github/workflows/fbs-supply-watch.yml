@@ -2,8 +2,9 @@ name: Статусы поставок FBS ИП1
 
 on:
   schedule:
-    # 10:00–23:30 по Москве, каждые 30 минут (GitHub cron в UTC).
-    - cron: "*/30 7-20 * * *"
+    # 10:00–23:30 по Москве, каждые 5 минут (GitHub cron в UTC).
+    - cron: "*/5 7-19 * * *"
+    - cron: "0-30/5 20 * * *"
   workflow_dispatch:
 
 permissions:
