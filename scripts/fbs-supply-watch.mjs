@@ -1,4 +1,3 @@
-warning: in the working copy of 'scripts/fbs-supply-watch.mjs', LF will be replaced by CRLF the next time Git touches it
 /* Track yesterday's Easyform FBS supplies through scan, sorting and redispatch. */
 import fs from "node:fs";
 import path from "node:path";
