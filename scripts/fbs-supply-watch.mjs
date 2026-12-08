@@ -1,3 +1,4 @@
+warning: in the working copy of 'scripts/fbs-supply-watch.mjs', LF will be replaced by CRLF the next time Git touches it
 /* Track yesterday's Easyform FBS supplies through scan, sorting and redispatch. */
 import fs from "node:fs";
 import path from "node:path";
@@ -16,7 +17,6 @@ const WAREHOUSE_ALIASES = {
   Новосибирск: ["новосибирск", "новосиб", "нск"],
 };
 const FALLBACK_WAREHOUSES = Object.keys(WAREHOUSE_ALIASES);
-const SORTED_STATUSES = new Set(["sorted", "sold"]);
 
 const mem = new Map();
 globalThis.localStorage = {
@@ -62,9 +62,14 @@ const createdInWindow = (supply, day) => {
   const local = mskParts(createdAt);
   return local.hour >= 11 && supply.id != null;
 };
-const knownWarehouse = (value) => {
+const reportWarehouse = (value) => {
   const text = String(value || "").toLocaleLowerCase("ru-RU");
-  return FALLBACK_WAREHOUSES.find((name) => WAREHOUSE_ALIASES[name].some((alias) => text.includes(alias))) || null;
+  if (text.includes("моск") || text.includes("мск")) return "Мск";
+  if (text.includes("урал") || text.includes("екатерин") || text.includes("екб")) return "Урал";
+  if (text.includes("новосибир") || text.includes("новосиб") || text.includes("нск")) return "Нск";
+  if (text.includes("пятигор") || text.includes("пятиг") || text.includes("птг")) return "Юг";
+  if (text.includes("казан") || text.includes("кзн")) return "Казань";
+  return String(value || "Склад не определён").trim();
 };
 
 async function wb(method, route, body) {
@@ -112,9 +117,14 @@ const officesById = new Map((Array.isArray(officesResult) ? officesResult : []).
 const warehouseForSupply = (supply) => {
   const office = officesById.get(String(supply.destinationOfficeId));
   const raw = [office?.city, office?.name, supply.warehouseName, supply.warehouse?.name, supply.name].filter(Boolean).join(" ");
-  if (knownWarehouse(raw)) return knownWarehouse(raw);
-  if (office?.name) return office.city ? `${office.city} · ${office.name}` : office.name;
-  return String(supply.warehouseName || supply.warehouse?.name || supply.name || "Склад не определён").trim();
+  return reportWarehouse(raw || office?.name || supply.warehouseName || supply.warehouse?.name || supply.name);
+};
+const orderIdsForSupply = async (item) => {
+  if (!Array.isArray(item.orderIds)) {
+    const result = await wb("GET", `/api/marketplace/v3/supplies/${encodeURIComponent(item.id)}/order-ids`);
+    item.orderIds = (result?.orderIds || []).map(String);
+  }
+  return item.orderIds;
 };
 
 // Create one daily watch-list at/after 10:00 MSK for supplies created yesterday after 11:00.
@@ -183,32 +193,51 @@ for (const campaign of activeCampaigns) {
       newReshipments.push(item);
     }
   }
-  if (firstScans.length) {
-    campaign.firstScanAt = campaign.firstScanAt
-      ? Math.min(campaign.firstScanAt, ...firstScans.map((x) => x.scanAt))
-      : Math.min(...firstScans.map((x) => x.scanAt));
-    const scanned = campaignSupplies.filter((x) => x.scanAt);
-    const lines = scanned.map((x) => `✅ №${x.id.slice(-4)} · ${x.warehouse} · ${formatTime(x.scanAt)}`);
-    notifications.push(`📦 FBS ИП1 · ${formatDay(campaign.day)}\nПервую поставку отсканировали на СЦ. Отсканировано ${scanned.length} из ${campaignSupplies.length}:\n${lines.join("\n")}`);
+  const allScanned = campaignSupplies.length > 0 && campaignSupplies.every((x) => x.scanAt);
+  const checkpointDue = campaign.firstScanNoticeAt && !campaign.checkpoint30At
+    && now >= campaign.firstScanNoticeAt + 30 * MINUTE;
+  if (firstScans.length && !campaign.firstScanNoticeAt) {
+    campaign.firstScanAt = now;
+    campaign.scanDay = formatDay(mskParts(firstScans[0].scanAt).day);
+    const lines = [];
+    for (const item of campaignSupplies) {
+      const ids = item.scanAt ? await orderIdsForSupply(item) : item.orderIds;
+      lines.push(`№${item.id.slice(-4)} · ${item.warehouse} · ${ids?.length ?? "—"} шт. · ${item.scanAt ? "отгружена на СЦ" : "ещё не отгружена на СЦ"}`);
+    }
+    notifications.push(`Отгрузка на СЦ · ${campaign.scanDay}\n${lines.join("\n")}${allScanned ? "\n✅ Все поставки отгружены на СЦ" : ""}`);
     campaign.firstScanNoticeAt = now;
+    if (allScanned) campaign.allScannedNoticeAt = now;
   }
   for (const item of newReshipments) {
-    const id = item.reshipmentOrderIds.map((x) => `№${x}`).join(", ");
-    notifications.push(`🔴 FBS · требуется пересборка\nПоставка №${item.id.slice(-4)} · ${item.warehouse}\nЗаказ ${id}\nДальше эту поставку не отслеживаю.`);
+    const ids = await orderIdsForSupply(item);
+    const statusResult = ids.length ? await wb("POST", "/api/v3/orders/status", { orders: ids.map(Number) }) : { orders: [] };
+    const statusById = new Map((statusResult?.orders || []).map((x) => [String(x.id), String(x.wbStatus || x.status?.wbStatus || "").toLowerCase()]));
+    const sorted = ids.filter((id) => statusById.get(id) === "sorted").length;
+    item.sortedCount = sorted;
+    const reshipmentCount = item.reshipmentOrderIds.length;
+    notifications.push(`Приемка FBS на СЦ · ${campaign.scanDay || formatDay(campaign.day)}\n🔴 №${item.id.slice(-4)} · ${item.warehouse}: ${sorted}/${ids.length} · повторно отгрузить ${reshipmentCount} ${reshipmentCount === 1 ? "заказ" : "заказа"}`);
   }
 
-  if (campaign.firstScanAt && !campaign.checkpoint30At && now >= campaign.firstScanAt + 30 * MINUTE) {
+  if (checkpointDue) {
     const scanned = campaignSupplies.filter((x) => x.scanAt);
-    const lines = campaignSupplies.map((x) => `${x.scanAt ? "✅" : "⏳"} №${x.id.slice(-4)} · ${x.warehouse}${x.scanAt ? ` · ${formatTime(x.scanAt)}` : " · сканирования пока нет"}`);
-    notifications.push(`📦 FBS ИП1 · ${formatDay(campaign.day)} · контроль через 30 минут\nОтсканировано ${scanned.length} из ${campaignSupplies.length}:\n${lines.join("\n")}`);
+    const lines = [];
+    for (const item of campaignSupplies) {
+      const ids = await orderIdsForSupply(item);
+      lines.push(`№${item.id.slice(-4)} · ${item.warehouse} · ${ids.length} шт. · ${item.scanAt ? "отгружена на СЦ" : "ещё не отгружена на СЦ"}`);
+    }
+    const allScannedNote = allScanned ? "\n✅ Все поставки отгружены на СЦ" : `\nОтгружено на СЦ: ${scanned.length} из ${campaignSupplies.length}`;
+    notifications.push(`Отгрузка на СЦ · ${campaign.scanDay || formatDay(campaign.day)}\n${lines.join("\n")}${allScannedNote}`);
     campaign.checkpoint30At = now;
+    if (allScanned) campaign.allScannedNoticeAt = now;
   }
 
-  const remainingForScan = campaignSupplies.filter((x) => !x.reshipmentAt);
-  if (remainingForScan.length && remainingForScan.every((x) => x.scanAt) && !campaign.allScannedAt) {
+  if (allScanned && !campaign.allScannedAt) {
     campaign.allScannedAt = now;
     campaign.sortingStartedAt = now + 3 * HOUR;
-    notifications.push(`📦 FBS ИП1 · ${formatDay(campaign.day)}\n✅ Все поставки отгружены на СЦ\nОтсчёт до сводки по сортировке — 3 часа.`);
+    if (!campaign.allScannedNoticeAt) {
+      notifications.push(`Отгрузка на СЦ · ${campaign.scanDay || formatDay(campaign.day)}\n✅ Все поставки отгружены на СЦ`);
+      campaign.allScannedNoticeAt = now;
+    }
   }
 
   if (!campaign.allScannedAt || now < campaign.sortingStartedAt) continue;
@@ -216,10 +245,7 @@ for (const campaign of activeCampaigns) {
 
   const sortingSupplies = campaignSupplies.filter((x) => !x.sortComplete && !x.reshipmentAt);
   for (const item of sortingSupplies) {
-    if (!Array.isArray(item.orderIds)) {
-      const result = await wb("GET", `/api/marketplace/v3/supplies/${encodeURIComponent(item.id)}/order-ids`);
-      item.orderIds = (result?.orderIds || []).map(String);
-    }
+    await orderIdsForSupply(item);
   }
   const allIds = sortingSupplies.flatMap((x) => x.orderIds);
   const statuses = [];
@@ -230,17 +256,17 @@ for (const campaign of activeCampaigns) {
   const statusById = new Map(statuses.map((x) => [String(x.id), String(x.wbStatus || x.status?.wbStatus || "").toLowerCase()]));
   for (const item of sortingSupplies) {
     const total = item.orderIds.length;
-    item.sortedCount = item.orderIds.filter((id) => SORTED_STATUSES.has(statusById.get(id))).length;
+    item.sortedCount = item.orderIds.filter((id) => statusById.get(id) === "sorted").length;
     if (total > 0 && item.sortedCount === total) item.sortComplete = true;
   }
   const summaryRows = campaignSupplies.map((x) => {
-    if (x.reshipmentAt) return `🔴 №${x.id.slice(-4)} · ${x.warehouse} · пересборка`;
+    if (x.reshipmentAt) return `🔴 №${x.id.slice(-4)} · ${x.warehouse}: ${x.sortedCount ?? 0}/${x.orderIds?.length ?? 0} · повторно отгрузить ${x.reshipmentOrderIds?.length ?? 0} ${x.reshipmentOrderIds?.length === 1 ? "заказ" : "заказа"}`;
     const total = Array.isArray(x.orderIds) ? x.orderIds.length : null;
     const sorted = Number.isFinite(x.sortedCount) ? x.sortedCount : 0;
     const icon = total === 0 ? "🔴" : sorted === total ? "✅" : sorted === 0 ? "🔴" : "🟡";
-    return `${icon} №${x.id.slice(-4)} · ${x.warehouse} · ${sorted} / ${total ?? "—"} заказов отсортировано`;
+    return `№${x.id.slice(-4)} · ${x.warehouse}: ${sorted}/${total ?? "—"} ${icon}`;
   });
-  notifications.push(`📦 FBS ИП1 · ${formatDay(campaign.day)} · сортировка\n${summaryRows.join("\n")}`);
+  notifications.push(`Приемка FBS на СЦ · ${campaign.scanDay || formatDay(campaign.day)}\n${summaryRows.join("\n")}`);
   campaign.lastSortingReportAt = now;
 }
 
