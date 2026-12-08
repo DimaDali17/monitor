@@ -203,9 +203,8 @@ for (const campaign of activeCampaigns) {
       const ids = item.scanAt ? await orderIdsForSupply(item) : item.orderIds;
       lines.push(`№${item.id.slice(-4)} · ${item.warehouse} · ${ids?.length ?? "—"} шт. · ${item.scanAt ? "отгружена на СЦ" : "ещё не отгружена на СЦ"}`);
     }
-    notifications.push(`Отгрузка на СЦ · ${campaign.scanDay}\n${lines.join("\n")}${allScanned ? "\n✅ Все поставки отгружены на СЦ" : ""}`);
+    notifications.push(`Отгрузка на СЦ · ${campaign.scanDay}\n${lines.join("\n")}`);
     campaign.firstScanNoticeAt = now;
-    if (allScanned) campaign.allScannedNoticeAt = now;
   }
   for (const item of newReshipments) {
     const ids = await orderIdsForSupply(item);
@@ -278,7 +277,7 @@ if (forceReport) {
   }));
   await telegram([`📦 FBS ИП1 · ручной отчёт · ${formatTime(now, true)}`, ...(rows.length ? rows : ["Поставки для наблюдения не найдены."])].join("\n"));
 } else if (notifications.length) {
-  await telegram(notifications.join("\n\n"));
+  for (const notification of notifications) await telegram(notification);
 }
 
 // Keep recent campaigns so a supply that takes several days remains monitored.
