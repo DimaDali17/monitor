@@ -204,16 +204,23 @@ let telegramUpdateOffset = Number.isSafeInteger(prior.telegramUpdateOffset) ? pr
 try {
   const allowedChats = new Set([...TG_CHAT_ID.split(","), ...(TG_COMMAND_CHAT_ID || "").split(",")].map((x) => x.trim()).filter(Boolean));
   const updates = await telegramUpdates(telegramUpdateOffset + 1);
+  const commandStats = { updates: updates.length, ffFromAllowedChat: 0, ffFromOtherChat: 0, alreadyStarted: 0 };
   for (const update of updates) {
     telegramUpdateOffset = Math.max(telegramUpdateOffset, Number(update.update_id) || 0);
     const message = update.message;
-    if (!message?.chat?.id || message.from?.is_bot || !allowedChats.has(String(message.chat.id))) continue;
+    if (!message?.chat?.id || message.from?.is_bot) continue;
     const chatId = String(message.chat.id);
-    if (isStartMessage(message.text)) {
-      await telegramTo(chatId, "Команда для начала отсчёта: /ff — ФФ забрал все поставки из вчерашнего списка. Проверки выполняются каждые 30 минут.");
+    const isFfCommand = isFfPickupMessage(message.text);
+    if (!allowedChats.has(chatId)) {
+      if (isFfCommand) commandStats.ffFromOtherChat++;
       continue;
     }
-    if (!isFfPickupMessage(message.text)) continue;
+    if (isStartMessage(message.text)) {
+      await telegramTo(chatId, "Команда для начала отсчёта: /ff — ФФ забрал все поставки из вчерашнего списка. Днём бот проверяет сообщения каждые 15 минут.");
+      continue;
+    }
+    if (!isFfCommand) continue;
+    commandStats.ffFromAllowedChat++;
 
     const startedAt = Number(message.date) * 1000;
     if (!Number.isFinite(startedAt) || startedAt > now || now - startedAt > 24 * HOUR) {
@@ -228,6 +235,7 @@ try {
       continue;
     }
     if (campaign.fulfillmentAt) {
+      commandStats.alreadyStarted++;
       await telegramTo(chatId, `Отсчёт для поставок за ${formatDay(campaignDay)} уже запущен: ${formatTime(campaign.fulfillmentAt)} МСК.`);
       continue;
     }
@@ -236,6 +244,7 @@ try {
     await telegramTo(chatId, `⏱ Принял «ФФ забрал» за ${formatDay(campaignDay)}. Начало отсчёта: ${formatTime(startedAt)} МСК. Проверяю все ${campaign.supplies.length} поставок до сканирования на СЦ.`);
     console.log(`Отсчёт ФФ для поставок ${formatDay(campaignDay)} начат по сообщению ${new Date(startedAt).toISOString()}`);
   }
+  console.log(`Входящие Telegram: ${JSON.stringify(commandStats)}`);
 } catch (error) {
   // Do not let an unavailable Telegram update channel interrupt WB status checks.
   console.error(`Не удалось прочитать входящие сообщения Telegram: ${String(error).slice(0, 240)}`);
