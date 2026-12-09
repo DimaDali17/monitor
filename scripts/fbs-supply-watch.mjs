@@ -208,7 +208,6 @@ try {
     if (!isFfPickupMessage(message.text)) continue;
 
     const startedAt = Number(message.date) * 1000;
-    const chatId = String(message.chat.id);
     if (!Number.isFinite(startedAt) || startedAt > now || now - startedAt > 24 * HOUR) {
       await telegramTo(chatId, "Не запускаю отсчёт: сообщение слишком старое. Напиши «ФФ забрал» ещё раз.");
       continue;
