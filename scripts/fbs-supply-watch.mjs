@@ -51,6 +51,12 @@ const formatTime = (time, withDate = false) => new Intl.DateTimeFormat("ru-RU", 
   hour: "2-digit", minute: "2-digit", hour12: false,
 }).format(new Date(time));
 const formatDay = (day) => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
+const formatElapsed = (milliseconds) => {
+  const totalMinutes = Math.max(0, Math.floor(milliseconds / MINUTE));
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return hours ? `${hours} ч ${minutes} мин` : `${minutes} мин`;
+};
 const parsedTime = (value) => {
   const time = value ? Date.parse(value) : NaN;
   return Number.isFinite(time) ? time : null;
@@ -93,6 +99,36 @@ async function telegram(text, parseMode) {
     if (!response.ok) throw new Error(`Telegram ${response.status}: ${(await response.text()).slice(0, 180)}`);
   }
 }
+
+async function telegramTo(chatId, text) {
+  const response = await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
+  });
+  if (!response.ok) throw new Error(`Telegram ${response.status}: ${(await response.text()).slice(0, 180)}`);
+}
+
+async function telegramUpdates(offset) {
+  const response = await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/getUpdates`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ offset, limit: 100, timeout: 0, allowed_updates: ["message"] }),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.ok) {
+    const description = result.description || `HTTP ${response.status}`;
+    if (/webhook/i.test(description)) throw new Error(`Telegram updates недоступны: ${description}`);
+    throw new Error(`Telegram getUpdates: ${description}`);
+  }
+  return result.result || [];
+}
+
+const isFfPickupMessage = (text) => {
+  const value = String(text || "").trim().toLocaleLowerCase("ru-RU").replace(/ё/g, "е").replace(/[.!?]+$/g, "").trim();
+  return /^(?:фф|фулфилмент)\s+забрал(?:\s+товар)?$/.test(value)
+    || /^\/(?:ff|fulfillment)(?:@\w+)?(?:\s+забрал)?$/.test(value);
+};
 
 const prior = (() => {
   try { return JSON.parse(fs.readFileSync(STATE_PATH, "utf8")); } catch { return {}; }
@@ -153,6 +189,45 @@ if ((todayParts.hour >= 10 || forceReport) && !campaigns[yesterday]) {
   console.log(`Список поставок ${formatDay(yesterday)} создан: ${selected.length}`);
 }
 
+// Telegram is polled on each 30-minute run. “ФФ забрал” starts the clock for
+// all supplies in yesterday's watch-list, using Telegram's original message time.
+let telegramUpdateOffset = Number.isSafeInteger(prior.telegramUpdateOffset) ? prior.telegramUpdateOffset : 0;
+try {
+  const allowedChats = new Set(TG_CHAT_ID.split(",").map((x) => x.trim()).filter(Boolean));
+  const updates = await telegramUpdates(telegramUpdateOffset + 1);
+  for (const update of updates) {
+    telegramUpdateOffset = Math.max(telegramUpdateOffset, Number(update.update_id) || 0);
+    const message = update.message;
+    if (!message?.chat?.id || message.from?.is_bot || !allowedChats.has(String(message.chat.id))) continue;
+    if (!isFfPickupMessage(message.text)) continue;
+
+    const startedAt = Number(message.date) * 1000;
+    const chatId = String(message.chat.id);
+    if (!Number.isFinite(startedAt) || startedAt > now || now - startedAt > 24 * HOUR) {
+      await telegramTo(chatId, "Не запускаю отсчёт: сообщение слишком старое. Напиши «ФФ забрал» ещё раз.");
+      continue;
+    }
+    const pickupDay = mskParts(startedAt).day;
+    const campaignDay = shiftDay(pickupDay, -1);
+    const campaign = campaigns[campaignDay];
+    if (!campaign || !campaign.supplies?.length) {
+      await telegramTo(chatId, `Не нашёл список поставок за ${formatDay(campaignDay)}. Отсчёт не запущен.`);
+      continue;
+    }
+    if (campaign.fulfillmentAt) {
+      await telegramTo(chatId, `Отсчёт для поставок за ${formatDay(campaignDay)} уже запущен: ${formatTime(campaign.fulfillmentAt)} МСК.`);
+      continue;
+    }
+    campaign.fulfillmentAt = startedAt;
+    campaign.fulfillmentScanNotices = {};
+    await telegramTo(chatId, `⏱ Принял «ФФ забрал» за ${formatDay(campaignDay)}. Начало отсчёта: ${formatTime(startedAt)} МСК. Проверяю все ${campaign.supplies.length} поставок до сканирования на СЦ.`);
+    console.log(`Отсчёт ФФ для поставок ${formatDay(campaignDay)} начат по сообщению ${new Date(startedAt).toISOString()}`);
+  }
+} catch (error) {
+  // Do not let an unavailable Telegram update channel interrupt WB status checks.
+  console.error(`Не удалось прочитать входящие сообщения Telegram: ${String(error).slice(0, 240)}`);
+}
+
 const activeCampaigns = Object.values(campaigns).filter((c) =>
   Array.isArray(c.supplies) && (c.day !== yesterday || todayParts.hour >= 11 || forceReport)
     && c.supplies.some((s) => !s.sortComplete && !s.reshipmentAt));
@@ -190,6 +265,18 @@ for (const campaign of activeCampaigns) {
       item.reshipmentAt = now;
       item.reshipmentOrderIds = orderIds;
       newReshipments.push(item);
+    }
+  }
+  if (campaign.fulfillmentAt) {
+    campaign.fulfillmentScanNotices ||= {};
+    const acceptedAfterFf = campaignSupplies.filter((item) => item.scanAt > campaign.fulfillmentAt
+      && !campaign.fulfillmentScanNotices[item.id]);
+    if (acceptedAfterFf.length) {
+      const lines = acceptedAfterFf.map((item) => {
+        campaign.fulfillmentScanNotices[item.id] = item.scanAt;
+        return `✅ №${item.id.slice(-4)} · ${item.warehouse} · скан СЦ ${formatTime(item.scanAt)} · от ФФ до СЦ ${formatElapsed(item.scanAt - campaign.fulfillmentAt)}`;
+      });
+      notifications.push(`⏱ ФФ забрал · поставки ${formatDay(campaign.day)}\n${lines.join("\n")}`);
     }
   }
   const allScanned = campaignSupplies.length > 0 && campaignSupplies.every((x) => x.scanAt);
@@ -269,14 +356,13 @@ for (const campaign of activeCampaigns) {
 }
 
 if (forceReport) {
-  const html = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const rows = Object.values(campaigns).flatMap((campaign) => campaign.supplies.map((x) => {
     const scanned = x.scanAt ? formatTime(x.scanAt, true) : "ещё не сканирована";
     const total = Array.isArray(x.orderIds) ? x.orderIds.length : null;
     const sorting = x.reshipmentAt ? `🔴 пересборка: ${x.reshipmentOrderIds?.length ?? 0} заказов`
       : Number.isFinite(x.sortedCount) ? `отсортировано: ${x.sortedCount} из ${total ?? "—"}`
       : "ещё не проверялась";
-    return `<b>№${html(x.id.slice(-4))} · ${html(x.warehouse)}</b>\nСЦ: ${html(scanned)}\nСортировка: ${sorting}`;
+    return `<b>№${esc(x.id.slice(-4))} · ${esc(x.warehouse)}</b>\nСЦ: ${esc(scanned)}\nСортировка: ${sorting}`;
   }));
   await telegram([`<b>📦 FBS ИП1 · ручной отчёт</b>\n${formatTime(now, true)}`, ...(rows.length ? rows : ["Поставки для наблюдения не найдены."])].join("\n\n"), "HTML");
 } else if (notifications.length) {
@@ -288,6 +374,6 @@ for (const day of Object.keys(campaigns)) {
   if (shiftDay(day, 7) < todayParts.day && !campaigns[day].supplies.some((x) => !x.sortComplete && !x.reshipmentAt)) delete campaigns[day];
 }
 fs.mkdirSync(path.dirname(STATE_PATH), { recursive: true });
-fs.writeFileSync(STATE_PATH, JSON.stringify({ version: STATE_VERSION, campaigns }));
+fs.writeFileSync(STATE_PATH, JSON.stringify({ version: STATE_VERSION, telegramUpdateOffset, campaigns }));
 console.log(forceReport ? "Отправлен полный ручной отчёт" : notifications.length ? `Отправлено уведомлений: ${notifications.length}` : "Изменений для уведомления нет");
 
