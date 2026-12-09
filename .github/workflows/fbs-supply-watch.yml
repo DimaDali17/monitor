@@ -1,6 +1,9 @@
 name: Статусы поставок FBS ИП1
 
 on:
+  schedule:
+    # 10:00–23:30 по Москве, каждые 30 минут (GitHub cron в UTC).
+    - cron: "0,30 7-20 * * *"
   workflow_dispatch:
     inputs:
       force_report:
@@ -36,6 +39,7 @@ jobs:
           DASH_PASSWORD: ${{ secrets.DASH_PASSWORD }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          TG_COMMAND_CHAT_ID: ${{ secrets.TG_COMMAND_CHAT_ID }}
           BOT_STATE: .bot-state/fbs-supply-watch/state.json
           FORCE_REPORT: ${{ github.event_name == 'workflow_dispatch' && inputs.force_report && 'true' || 'false' }}
         run: node scripts/fbs-supply-watch.mjs
@@ -45,3 +49,4 @@ jobs:
         with:
           path: .bot-state/fbs-supply-watch
           key: fbs-supply-watch-${{ github.run_id }}-${{ github.run_attempt }}
+
