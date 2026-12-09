@@ -26,7 +26,7 @@ globalThis.localStorage = {
 globalThis.location = { reload() { throw new Error("Сессия Монитора истекла"); } };
 
 const { login, authHeader } = await import("../js/api/auth.js");
-const { DASH_PASSWORD, TG_BOT_TOKEN, TG_CHAT_ID } = process.env;
+const { DASH_PASSWORD, TG_BOT_TOKEN, TG_CHAT_ID, TG_COMMAND_CHAT_ID } = process.env;
 if (!DASH_PASSWORD || !TG_BOT_TOKEN || !TG_CHAT_ID) throw new Error("Нужны DASH_PASSWORD, TG_BOT_TOKEN и TG_CHAT_ID");
 
 const now = Date.now();
@@ -124,6 +124,7 @@ async function telegramUpdates(offset) {
   return result.result || [];
 }
 
+const isStartMessage = (text) => /^\/start(?:@\w+)?(?:\s.*)?$/i.test(String(text || "").trim());
 const isFfPickupMessage = (text) => {
   const value = String(text || "").trim().toLocaleLowerCase("ru-RU").replace(/ё/g, "е").replace(/[.!?]+$/g, "").trim();
   return /^(?:фф|фулфилмент)\s+забрал(?:\s+товар)?$/.test(value)
@@ -193,12 +194,16 @@ if ((todayParts.hour >= 10 || forceReport) && !campaigns[yesterday]) {
 // all supplies in yesterday's watch-list, using Telegram's original message time.
 let telegramUpdateOffset = Number.isSafeInteger(prior.telegramUpdateOffset) ? prior.telegramUpdateOffset : 0;
 try {
-  const allowedChats = new Set(TG_CHAT_ID.split(",").map((x) => x.trim()).filter(Boolean));
+  const allowedChats = new Set([...TG_CHAT_ID.split(","), ...(TG_COMMAND_CHAT_ID || "").split(",")].map((x) => x.trim()).filter(Boolean));
   const updates = await telegramUpdates(telegramUpdateOffset + 1);
   for (const update of updates) {
     telegramUpdateOffset = Math.max(telegramUpdateOffset, Number(update.update_id) || 0);
     const message = update.message;
     if (!message?.chat?.id || message.from?.is_bot || !allowedChats.has(String(message.chat.id))) continue;
+    if (isStartMessage(message.text)) {
+      await telegramTo(chatId, "Команда для начала отсчёта: /ff — ФФ забрал все поставки из вчерашнего списка. Проверки выполняются каждые 30 минут.");
+      continue;
+    }
     if (!isFfPickupMessage(message.text)) continue;
 
     const startedAt = Number(message.date) * 1000;
