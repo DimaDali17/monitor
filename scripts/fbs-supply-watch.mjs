@@ -200,6 +200,7 @@ try {
     telegramUpdateOffset = Math.max(telegramUpdateOffset, Number(update.update_id) || 0);
     const message = update.message;
     if (!message?.chat?.id || message.from?.is_bot || !allowedChats.has(String(message.chat.id))) continue;
+    const chatId = String(message.chat.id);
     if (isStartMessage(message.text)) {
       await telegramTo(chatId, "Команда для начала отсчёта: /ff — ФФ забрал все поставки из вчерашнего списка. Проверки выполняются каждые 30 минут.");
       continue;
