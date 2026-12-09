@@ -107,11 +107,11 @@ async function telegram(text, parseMode) {
   }
 }
 
-async function telegramTo(chatId, text) {
+async function telegramTo(chatId, text, parseMode) {
   const response = await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
+    body: JSON.stringify({ chat_id: chatId, text, ...(parseMode ? { parse_mode: parseMode } : {}), disable_web_page_preview: true }),
   });
   if (!response.ok) throw new Error(`Telegram ${response.status}: ${(await response.text()).slice(0, 180)}`);
 }
@@ -132,6 +132,7 @@ async function telegramUpdates(offset) {
 }
 
 const isStartMessage = (text) => /^\/start(?:@\w+)?(?:\s.*)?$/i.test(String(text || "").trim());
+const isFbsReportMessage = (text) => /^\/fbs(?:@ef_return_bot)?$/i.test(String(text || "").trim());
 const isFfPickupMessage = (text) => {
   const value = String(text || "").trim().toLocaleLowerCase("ru-RU").replace(/ё/g, "е").replace(/[.!?]+$/g, "").trim();
   return /^(?:фф|фулфилмент)\s+забрал(?:\s+товар)?$/.test(value)
@@ -198,25 +199,33 @@ if ((todayParts.hour >= 10 || forceReport) && !campaigns[yesterday]) {
   console.log(`Список поставок ${formatDay(yesterday)} создан: ${selected.length}`);
 }
 
-// Telegram is polled on each 30-minute run. “ФФ забрал” starts the clock for
+// Poll Telegram once per workflow run. “ФФ забрал” starts the clock for
 // all supplies in yesterday's watch-list, using Telegram's original message time.
+const reportChats = new Set();
 let telegramUpdateOffset = Number.isSafeInteger(prior.telegramUpdateOffset) ? prior.telegramUpdateOffset : 0;
 try {
   const allowedChats = new Set([...TG_CHAT_ID.split(","), ...(TG_COMMAND_CHAT_ID || "").split(",")].map((x) => x.trim()).filter(Boolean));
   const updates = await telegramUpdates(telegramUpdateOffset + 1);
-  const commandStats = { updates: updates.length, ffFromAllowedChat: 0, ffFromOtherChat: 0, alreadyStarted: 0 };
+  const commandStats = { updates: updates.length, ffFromAllowedChat: 0, ffFromOtherChat: 0, fbsFromAllowedChat: 0, fbsFromOtherChat: 0, alreadyStarted: 0 };
   for (const update of updates) {
     telegramUpdateOffset = Math.max(telegramUpdateOffset, Number(update.update_id) || 0);
     const message = update.message;
     if (!message?.chat?.id || message.from?.is_bot) continue;
     const chatId = String(message.chat.id);
     const isFfCommand = isFfPickupMessage(message.text);
+    const isFbsCommand = isFbsReportMessage(message.text);
     if (!allowedChats.has(chatId)) {
       if (isFfCommand) commandStats.ffFromOtherChat++;
+      if (isFbsCommand) commandStats.fbsFromOtherChat++;
       continue;
     }
     if (isStartMessage(message.text)) {
-      await telegramTo(chatId, "Команда для начала отсчёта: /ff — ФФ забрал все поставки из вчерашнего списка. Днём бот проверяет сообщения каждые 15 минут.");
+      await telegramTo(chatId, "Команда для начала отсчёта: /ff — ФФ забрал все поставки из вчерашнего списка. /fbs — полный отчёт по поставкам. Днём бот проверяет сообщения каждые 15 минут.");
+      continue;
+    }
+    if (isFbsCommand) {
+      commandStats.fbsFromAllowedChat++;
+      reportChats.add(chatId);
       continue;
     }
     if (!isFfCommand) continue;
@@ -375,7 +384,7 @@ for (const campaign of activeCampaigns) {
   }
 }
 
-if (forceReport) {
+if (forceReport || reportChats.size) {
   const rows = Object.values(campaigns).flatMap((campaign) => campaign.supplies.map((x) => {
     const scanned = x.scanAt ? formatTime(x.scanAt, true) : "ещё не сканирована";
     const total = Array.isArray(x.orderIds) ? x.orderIds.length : null;
@@ -385,8 +394,24 @@ if (forceReport) {
     const supplyDay = formatDay(campaign.day).replace(/^0/, "");
     return `<b>№${esc(x.id.slice(-4))} · ${esc(x.warehouse)} (${esc(supplyDay)})</b>\nСЦ: ${esc(scanned)}\nСортировка: ${sorting}`;
   }));
-  await telegram([`<b>📦 FBS ИП1 · ручной отчёт</b>\n${formatTime(now, true)}`, ...(rows.length ? rows : ["Поставки для наблюдения не найдены."])].join("\n\n"), "HTML");
-} else if (notifications.length) {
+  const heading = `<b>📦 FBS ИП1 · ручной отчёт</b>\n${formatTime(now, true)}`;
+  const reportParts = [heading];
+  for (const row of rows.length ? rows : ["Поставки для наблюдения не найдены."]) {
+    const last = reportParts.length - 1;
+    const combined = reportParts[last] + "\n\n" + row;
+    if (combined.length <= 3900) reportParts[last] = combined;
+    else reportParts.push(row);
+  }
+  const destinations = new Set(reportChats);
+  if (forceReport) {
+    for (const id of TG_CHAT_ID.split(",").map((value) => value.trim()).filter(Boolean)) destinations.add(id);
+  }
+  for (const chatId of destinations) {
+    for (const part of reportParts) await telegramTo(chatId, part, "HTML");
+  }
+  console.log("Отправлен полный ручной отчёт");
+}
+if (!forceReport && notifications.length) {
   for (const notification of notifications) await telegram(notification);
 }
 
@@ -396,5 +421,7 @@ for (const day of Object.keys(campaigns)) {
 }
 fs.mkdirSync(path.dirname(STATE_PATH), { recursive: true });
 fs.writeFileSync(STATE_PATH, JSON.stringify({ version: STATE_VERSION, telegramUpdateOffset, campaigns }));
-console.log(forceReport ? "Отправлен полный ручной отчёт" : notifications.length ? `Отправлено уведомлений: ${notifications.length}` : "Изменений для уведомления нет");
+if (!forceReport) {
+  console.log(notifications.length ? `Отправлено уведомлений: ${notifications.length}` : "Изменений для уведомления нет");
+}
 
