@@ -326,8 +326,6 @@ for (const campaign of activeCampaigns) {
   }
 
   if (!campaign.allScannedAt || now < campaign.sortingStartedAt) continue;
-  if (campaign.lastSortingReportAt && now < campaign.lastSortingReportAt + HOUR) continue;
-
   const sortingSupplies = campaignSupplies.filter((x) => !x.sortComplete && !x.reshipmentAt);
   for (const item of sortingSupplies) {
     await orderIdsForSupply(item);
@@ -339,20 +337,20 @@ for (const campaign of activeCampaigns) {
     statuses.push(...(result?.orders || []));
   }
   const statusById = new Map(statuses.map((x) => [String(x.id), String(x.wbStatus || x.status?.wbStatus || "").toLowerCase()]));
+  const newlySorted = [];
   for (const item of sortingSupplies) {
     const total = item.orderIds.length;
     item.sortedCount = item.orderIds.filter((id) => statusById.get(id) === "sorted").length;
-    if (total > 0 && item.sortedCount === total) item.sortComplete = true;
+    if (total > 0 && item.sortedCount === total) {
+      item.sortComplete = true;
+      newlySorted.push(item);
+    }
   }
-  const summaryRows = campaignSupplies.map((x) => {
-    if (x.reshipmentAt) return `🔴 №${x.id.slice(-4)} · ${x.warehouse}: ${x.sortedCount ?? 0}/${x.orderIds?.length ?? 0} · повторно отгрузить ${x.reshipmentOrderIds?.length ?? 0} ${x.reshipmentOrderIds?.length === 1 ? "заказ" : "заказа"}`;
-    const total = Array.isArray(x.orderIds) ? x.orderIds.length : null;
-    const sorted = Number.isFinite(x.sortedCount) ? x.sortedCount : 0;
-    const icon = total === 0 ? "🔴" : sorted === total ? "✅" : sorted === 0 ? "🔴" : "🟡";
-    return `№${x.id.slice(-4)} · ${x.warehouse}: ${sorted}/${total ?? "—"} ${icon}`;
-  });
-  notifications.push(`Приемка FBS на СЦ · ${campaign.scanDay || formatDay(campaign.day)}\n${summaryRows.join("\n")}`);
-  campaign.lastSortingReportAt = now;
+  if (newlySorted.length) {
+    const rows = newlySorted.map((x) => `✅ №${x.id.slice(-4)} · ${x.warehouse} · все ${x.orderIds.length} заказов отсортированы`);
+    notifications.push(`Сортировка FBS · ${campaign.scanDay || formatDay(campaign.day)} · замечено ${formatTime(now)} МСК\n${rows.join("\n")}`);
+    campaign.lastSortingReportAt = now;
+  }
 }
 
 if (forceReport) {
