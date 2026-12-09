@@ -89,6 +89,13 @@ async function wb(method, route, body) {
   return text.trim() ? JSON.parse(text) : null;
 }
 
+function esc(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
 async function telegram(text, parseMode) {
   for (const chat of TG_CHAT_ID.split(",").map((x) => x.trim()).filter(Boolean)) {
     const response = await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage`, {
