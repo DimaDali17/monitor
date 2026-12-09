@@ -83,12 +83,12 @@ async function wb(method, route, body) {
   return text.trim() ? JSON.parse(text) : null;
 }
 
-async function telegram(text) {
+async function telegram(text, parseMode) {
   for (const chat of TG_CHAT_ID.split(",").map((x) => x.trim()).filter(Boolean)) {
     const response = await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
+      body: JSON.stringify({ chat_id: chat, text, ...(parseMode ? { parse_mode: parseMode } : {}), disable_web_page_preview: true }),
     });
     if (!response.ok) throw new Error(`Telegram ${response.status}: ${(await response.text()).slice(0, 180)}`);
   }
@@ -269,13 +269,16 @@ for (const campaign of activeCampaigns) {
 }
 
 if (forceReport) {
+  const html = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const rows = Object.values(campaigns).flatMap((campaign) => campaign.supplies.map((x) => {
-    const scanned = x.scanAt ? `скан СЦ ${formatTime(x.scanAt, true)}` : "сканирования на СЦ нет";
-    const sorting = x.reshipmentAt ? "пересборка" : Number.isFinite(x.sortedCount)
-      ? `${x.sortedCount} / ${x.orderIds?.length ?? 0} отсортировано` : "сортировка ещё не проверялась";
-    return `• №${x.id.slice(-4)} · ${x.warehouse} · ${scanned} · ${sorting}`;
+    const scanned = x.scanAt ? formatTime(x.scanAt, true) : "ещё не сканирована";
+    const total = Array.isArray(x.orderIds) ? x.orderIds.length : null;
+    const sorting = x.reshipmentAt ? `🔴 пересборка: ${x.reshipmentOrderIds?.length ?? 0} заказов`
+      : Number.isFinite(x.sortedCount) ? `отсортировано: ${x.sortedCount} из ${total ?? "—"}`
+      : "ещё не проверялась";
+    return `<b>№${html(x.id.slice(-4))} · ${html(x.warehouse)}</b>\nСЦ: ${html(scanned)}\nСортировка: ${sorting}`;
   }));
-  await telegram([`📦 FBS ИП1 · ручной отчёт · ${formatTime(now, true)}`, ...(rows.length ? rows : ["Поставки для наблюдения не найдены."])].join("\n"));
+  await telegram([`<b>📦 FBS ИП1 · ручной отчёт</b>\n${formatTime(now, true)}`, ...(rows.length ? rows : ["Поставки для наблюдения не найдены."])].join("\n\n"), "HTML");
 } else if (notifications.length) {
   for (const notification of notifications) await telegram(notification);
 }
