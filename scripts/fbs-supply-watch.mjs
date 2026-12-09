@@ -129,7 +129,7 @@ const isFfPickupMessage = (text) => {
   const value = String(text || "").trim().toLocaleLowerCase("ru-RU").replace(/ё/g, "е").replace(/[.!?]+$/g, "").trim();
   return /^(?:фф|фулфилмент)\s+забрал(?:\s+товар)?$/.test(value)
     || /^\/(?:ff|fulfillment)(?:@\w+)?(?:\s+забрал)?$/.test(value)
-    || /^@ef_return_bot\s+\/(?:ff|fulfillment)$/i.test(value);
+    || /^@ef_return_bot\s*\/(?:ff|fulfillment)$/i.test(value);
 };
 
 const prior = (() => {
