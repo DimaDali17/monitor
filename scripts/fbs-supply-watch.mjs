@@ -51,6 +51,16 @@ const formatTime = (time, withDate = false) => new Intl.DateTimeFormat("ru-RU", 
   hour: "2-digit", minute: "2-digit", hour12: false,
 }).format(new Date(time));
 const formatDay = (day) => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
+
+// These WB statuses confirm that the order has passed warehouse sorting.
+const SORTING_PASSED_STATUSES = new Set(["sorted", "ready_for_pickup", "sold"]);
+function recordSortingProgress(item, orderIds, statusById) {
+  const previouslyConfirmed = new Set(item.sortingPassedOrderIds ?? []);
+  item.sortingPassedOrderIds = orderIds.filter((id) =>
+    previouslyConfirmed.has(id) || SORTING_PASSED_STATUSES.has(statusById.get(id)));
+  item.sortedCount = item.sortingPassedOrderIds.length;
+  return item.sortedCount;
+}
 const formatElapsed = (milliseconds) => {
   const totalMinutes = Math.max(0, Math.floor(milliseconds / MINUTE));
   const hours = Math.floor(totalMinutes / 60);
@@ -328,8 +338,7 @@ for (const campaign of activeCampaigns) {
     const ids = await orderIdsForSupply(item);
     const statusResult = ids.length ? await wb("POST", "/api/v3/orders/status", { orders: ids.map(Number) }) : { orders: [] };
     const statusById = new Map((statusResult?.orders || []).map((x) => [String(x.id), String(x.wbStatus || x.status?.wbStatus || "").toLowerCase()]));
-    const sorted = ids.filter((id) => statusById.get(id) === "sorted").length;
-    item.sortedCount = sorted;
+    const sorted = recordSortingProgress(item, ids, statusById);
     const reshipmentCount = item.reshipmentOrderIds.length;
     notifications.push(`Приемка FBS на СЦ · ${campaign.scanDay || formatDay(campaign.day)}\n🔴 №${item.id.slice(-4)} · ${item.warehouse}: ${sorted}/${ids.length} · повторно отгрузить ${reshipmentCount} ${reshipmentCount === 1 ? "заказ" : "заказа"}`);
   }
@@ -371,8 +380,8 @@ for (const campaign of activeCampaigns) {
   const newlySorted = [];
   for (const item of sortingSupplies) {
     const total = item.orderIds.length;
-    item.sortedCount = item.orderIds.filter((id) => statusById.get(id) === "sorted").length;
-    if (total > 0 && item.sortedCount === total) {
+    const sorted = recordSortingProgress(item, item.orderIds, statusById);
+    if (total > 0 && sorted === total) {
       item.sortComplete = true;
       newlySorted.push(item);
     }
