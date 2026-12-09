@@ -182,6 +182,18 @@ const orderIdsForSupply = async (item) => {
   return item.orderIds;
 };
 
+async function orderStatuses(orderIds) {
+  const statusById = new Map();
+  for (let offset = 0; offset < orderIds.length; offset += 1000) {
+    const orders = orderIds.slice(offset, offset + 1000).map(Number);
+    const result = await wb("POST", "/api/v3/orders/status", { orders });
+    for (const order of result?.orders || []) {
+      statusById.set(String(order.id), String(order.wbStatus || order.status?.wbStatus || "").toLowerCase());
+    }
+  }
+  return statusById;
+}
+
 // Create one daily watch-list at/after 10:00 MSK for supplies created yesterday after 11:00.
 if ((todayParts.hour >= 10 || forceReport) && !campaigns[yesterday]) {
   const selected = supplies.filter((s) => createdInWindow(s, yesterday));
@@ -286,26 +298,57 @@ for (const item of reshipments) {
 }
 
 const notifications = [];
+let detailBudget = 8;
+const scanChecks = { details: 0, timesFound: 0, missing: 0, ordersPastSorting: 0 };
 for (const campaign of activeCampaigns) {
   const campaignSupplies = campaign.supplies;
   const firstScans = [];
   const newReshipments = [];
+  const suppliesWithoutScanTime = [];
   for (const item of campaignSupplies) {
     if (item.sortComplete || item.reshipmentAt) continue;
     const supply = suppliesById.get(item.id);
     if (supply) {
       item.warehouse = warehouseForSupply(supply);
-      item.scanAt = parsedTime(supply.scanDt);
-      if (item.scanAt && !item.firstSeenAt) {
-        item.firstSeenAt = now;
-        firstScans.push(item);
+      item.scanAt = parsedTime(supply.scanDt) ?? item.scanAt ?? null;
+      if (!item.scanAt && (supply.done === true || supply.closedAt) && detailBudget > 0) {
+        detailBudget--;
+        scanChecks.details++;
+        try {
+          const detail = await wb("GET", `/api/v3/supplies/${encodeURIComponent(item.id)}`);
+          item.scanAt = parsedTime(detail?.scanDt);
+          if (item.scanAt) scanChecks.timesFound++;
+          else {
+            scanChecks.missing++;
+            if (!reshipBySupply.has(item.id)) suppliesWithoutScanTime.push(item);
+          }
+        } catch (error) {
+          console.warn("Не удалось уточнить сканирование поставки WB:", String(error).slice(0, 100));
+          detailBudget = 0;
+        }
       }
+    }
+    if (item.scanAt && !item.firstSeenAt) {
+      item.firstSeenAt = now;
+      firstScans.push(item);
     }
     const orderIds = reshipBySupply.get(item.id) || [];
     if (orderIds.length) {
       item.reshipmentAt = now;
       item.reshipmentOrderIds = orderIds;
       newReshipments.push(item);
+    }
+  }
+  if (suppliesWithoutScanTime.length) {
+    try {
+      const idsBySupply = new Map();
+      for (const item of suppliesWithoutScanTime) idsBySupply.set(item, await orderIdsForSupply(item));
+      const statusById = await orderStatuses([...idsBySupply.values()].flat());
+      for (const [item, ids] of idsBySupply) {
+        scanChecks.ordersPastSorting += recordSortingProgress(item, ids, statusById);
+      }
+    } catch (error) {
+      console.warn("Не удалось уточнить сортировку поставок без времени сканирования:", String(error).slice(0, 100));
     }
   }
   if (campaign.fulfillmentAt) {
@@ -329,15 +372,14 @@ for (const campaign of activeCampaigns) {
     const lines = [];
     for (const item of campaignSupplies) {
       const ids = item.scanAt ? await orderIdsForSupply(item) : item.orderIds;
-      lines.push(`№${item.id.slice(-4)} · ${item.warehouse} · ${ids?.length ?? "—"} шт. · ${item.scanAt ? "отгружена на СЦ" : "ещё не отгружена на СЦ"}`);
+      lines.push(`№${item.id.slice(-4)} · ${item.warehouse} · ${ids?.length ?? "—"} шт. · ${item.scanAt ? "отгружена на СЦ" : "время сканирования неизвестно"}`);
     }
     notifications.push(`Отгрузка на СЦ · ${campaign.scanDay}\n${lines.join("\n")}`);
     campaign.firstScanNoticeAt = now;
   }
   for (const item of newReshipments) {
     const ids = await orderIdsForSupply(item);
-    const statusResult = ids.length ? await wb("POST", "/api/v3/orders/status", { orders: ids.map(Number) }) : { orders: [] };
-    const statusById = new Map((statusResult?.orders || []).map((x) => [String(x.id), String(x.wbStatus || x.status?.wbStatus || "").toLowerCase()]));
+    const statusById = await orderStatuses(ids);
     const sorted = recordSortingProgress(item, ids, statusById);
     const reshipmentCount = item.reshipmentOrderIds.length;
     notifications.push(`Приемка FBS на СЦ · ${campaign.scanDay || formatDay(campaign.day)}\n🔴 №${item.id.slice(-4)} · ${item.warehouse}: ${sorted}/${ids.length} · повторно отгрузить ${reshipmentCount} ${reshipmentCount === 1 ? "заказ" : "заказа"}`);
@@ -348,7 +390,7 @@ for (const campaign of activeCampaigns) {
     const lines = [];
     for (const item of campaignSupplies) {
       const ids = await orderIdsForSupply(item);
-      lines.push(`№${item.id.slice(-4)} · ${item.warehouse} · ${ids.length} шт. · ${item.scanAt ? "отгружена на СЦ" : "ещё не отгружена на СЦ"}`);
+      lines.push(`№${item.id.slice(-4)} · ${item.warehouse} · ${ids.length} шт. · ${item.scanAt ? "отгружена на СЦ" : "время сканирования неизвестно"}`);
     }
     const allScannedNote = allScanned ? "\n✅ Все поставки отгружены на СЦ" : `\nОтгружено на СЦ: ${scanned.length} из ${campaignSupplies.length}`;
     notifications.push(`Отгрузка на СЦ · ${campaign.scanDay || formatDay(campaign.day)}\n${lines.join("\n")}${allScannedNote}`);
@@ -370,13 +412,7 @@ for (const campaign of activeCampaigns) {
   for (const item of sortingSupplies) {
     await orderIdsForSupply(item);
   }
-  const allIds = sortingSupplies.flatMap((x) => x.orderIds);
-  const statuses = [];
-  for (let offset = 0; offset < allIds.length; offset += 1000) {
-    const result = await wb("POST", "/api/v3/orders/status", { orders: allIds.slice(offset, offset + 1000).map(Number) });
-    statuses.push(...(result?.orders || []));
-  }
-  const statusById = new Map(statuses.map((x) => [String(x.id), String(x.wbStatus || x.status?.wbStatus || "").toLowerCase()]));
+  const statusById = await orderStatuses(sortingSupplies.flatMap((x) => x.orderIds));
   const newlySorted = [];
   for (const item of sortingSupplies) {
     const total = item.orderIds.length;
@@ -393,9 +429,13 @@ for (const campaign of activeCampaigns) {
   }
 }
 
+console.log(`Проверка сканов WB: ${JSON.stringify(scanChecks)}`);
+
 if (forceReport || reportChats.size) {
   const rows = Object.values(campaigns).flatMap((campaign) => campaign.supplies.map((x) => {
-    const scanned = x.scanAt ? formatTime(x.scanAt, true) : "ещё не сканирована";
+    const scanned = x.scanAt ? formatTime(x.scanAt, true)
+      : x.sortedCount > 0 ? "по заказам уже есть обработка, точное время сканирования неизвестно"
+      : "WB не предоставил время сканирования";
     const total = Array.isArray(x.orderIds) ? x.orderIds.length : null;
     const sorting = x.reshipmentAt ? `🔴 пересборка: ${x.reshipmentOrderIds?.length ?? 0} заказов`
       : Number.isFinite(x.sortedCount) ? `отсортировано: ${x.sortedCount} из ${total ?? "—"}`
