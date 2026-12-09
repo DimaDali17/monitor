@@ -397,15 +397,17 @@ for (const campaign of activeCampaigns) {
   }
 
   if (checkpointDue) {
-    const lines = [];
-    for (const item of campaignSupplies) {
-      const ids = await orderIdsForSupply(item);
-      lines.push(`№${item.id.slice(-4)} · ${item.warehouse} · ${ids.length} шт. · ${scStatus(item)}`);
-    }
-    const allScannedNote = allArrived ? "\n✅ Все поставки отгружены на СЦ" : `\nОтгружено на СЦ: ${arrived.length} из ${campaignSupplies.length}`;
-    notifications.push(`Отгрузка на СЦ · ${campaign.scanDay || formatDay(campaign.day)}\n${lines.join("\n")}${allScannedNote}`);
     campaign.checkpoint30At = now;
-    if (allArrived) campaign.allScannedNoticeAt = now;
+    if (!allArrived || !campaign.allScannedNoticeAt) {
+      const lines = [];
+      for (const item of campaignSupplies) {
+        const ids = await orderIdsForSupply(item);
+        lines.push(`№${item.id.slice(-4)} · ${item.warehouse} · ${ids.length} шт. · ${scStatus(item)}`);
+      }
+      const summary = allArrived ? "✅ Все поставки отгружены на СЦ" : `Отгружено на СЦ: ${arrived.length} из ${campaignSupplies.length}`;
+      notifications.push(`Отгрузка на СЦ · поставки ${formatDay(campaign.day)} · контроль через 30 минут\n${lines.join("\n")}\n${summary}`);
+      if (allArrived) campaign.allScannedNoticeAt = now;
+    }
   }
 
   if (allArrived && !campaign.allScannedAt) {
