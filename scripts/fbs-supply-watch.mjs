@@ -373,7 +373,8 @@ if (forceReport) {
     const sorting = x.reshipmentAt ? `🔴 пересборка: ${x.reshipmentOrderIds?.length ?? 0} заказов`
       : Number.isFinite(x.sortedCount) ? `отсортировано: ${x.sortedCount} из ${total ?? "—"}`
       : "ещё не проверялась";
-    return `<b>№${esc(x.id.slice(-4))} · ${esc(x.warehouse)}</b>\nСЦ: ${esc(scanned)}\nСортировка: ${sorting}`;
+    const supplyDay = formatDay(campaign.day).replace(/^0/, "");
+    return `<b>№${esc(x.id.slice(-4))} · ${esc(x.warehouse)} (${esc(supplyDay)})</b>\nСЦ: ${esc(scanned)}\nСортировка: ${sorting}`;
   }));
   await telegram([`<b>📦 FBS ИП1 · ручной отчёт</b>\n${formatTime(now, true)}`, ...(rows.length ? rows : ["Поставки для наблюдения не найдены."])].join("\n\n"), "HTML");
 } else if (notifications.length) {
