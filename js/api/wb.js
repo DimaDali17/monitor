@@ -596,3 +596,23 @@ async function cached(key, force, fn, ok) {
   return data;
 }
 
+
+/* Лёгкое обновление заказов без запросов остатков и каталога. */
+export async function refreshWBOrders(n) {
+  const previous = D[n];
+  if (!previous || previous.isOz) return false;
+  const url = `${WB_BASE}/orders?dateFrom=${daysAgo(ORDERS_DAYS)}T00:00:00Z&flag=0`;
+  const rows = await wbGet(url, n, true);
+  if (!Array.isArray(rows)) throw new Error("WB: некорректный ответ заказов");
+  if (D[n] !== previous) return false;
+  const warehouses = new Map();
+  for (const o of previous.allOrders || []) if (o.fbsWarehouse) {
+    if (o.srid) warehouses.set(o.srid, o.fbsWarehouse);
+    if (o.rid) warehouses.set(o.rid, o.fbsWarehouse);
+  }
+  const all = rows.map(o => ({...o, ...(warehouses.get(o.srid) || warehouses.get(o.rid) ? {fbsWarehouse: warehouses.get(o.srid) || warehouses.get(o.rid)} : {})}));
+  const t = td(), y = yd(), w = wd();
+  D[n] = {...previous, allOrders: all, todayO: all.filter(o => (o.date || "").startsWith(t)), yestO: all.filter(o => (o.date || "").startsWith(y)), orders7: all.filter(o => (o.date || "") >= w && (o.date || "") < t), ordersUpdatedAt: Date.now()};
+  cacheSet(`wb${n}:orders`, rows);
+  return true;
+}
