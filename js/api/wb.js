@@ -294,25 +294,46 @@ async function loadWarehouseRemains(cab, onRetry) {
   if (cachedReport && Date.now() - lastRequested < STOCK_REPORT_MIN_CREATE_GAP) return cachedReport;
 
   try {
-    if (lastRequested && Date.now() - lastRequested < STOCK_REPORT_MIN_CREATE_GAP) {
-      await sleep(STOCK_REPORT_MIN_CREATE_GAP - (Date.now() - lastRequested));
+    const taskKey = STOCK_REPORT_REQUESTED(cab) + "_task";
+    let taskId = null;
+    try {
+      const saved = JSON.parse(localStorage.getItem(taskKey) || "null");
+      if (saved?.id && Date.now() - saved.at < 30 * 60 * 1000) taskId = saved.id;
+    } catch {}
+    const clearTask = () => { try { localStorage.removeItem(taskKey); } catch {} };
+    if (!taskId) {
+      if (lastRequested && Date.now() - lastRequested < STOCK_REPORT_MIN_CREATE_GAP) {
+        await sleep(STOCK_REPORT_MIN_CREATE_GAP - (Date.now() - lastRequested));
+      }
+      const createUrl = `${STOCK_REPORT_URL}?locale=ru&groupBySa=true&groupBySize=true&filterVolume=0&filterPics=0`;
+      try { localStorage.setItem(STOCK_REPORT_REQUESTED(cab), String(Date.now())); } catch {}
+      const task = await wbGet(createUrl, cab, false, onRetry, 0);
+      taskId = task?.data?.taskId || task?.data?.id || task?.taskId || task?.id;
+      if (!taskId) throw new Error("WB не вернул ID задания отчёта по остаткам");
+      try { localStorage.setItem(taskKey, JSON.stringify({id: taskId, at: Date.now()})); } catch {}
     }
-    const createUrl = `${STOCK_REPORT_URL}?locale=ru&groupBySa=true&groupBySize=true&filterVolume=0&filterPics=0`;
-    try { localStorage.setItem(STOCK_REPORT_REQUESTED(cab), String(Date.now())); } catch {}
-    let task = await wbGet(createUrl, cab, false, onRetry, 0);
-    let taskId = task?.data?.taskId || task?.data?.id || task?.taskId || task?.id;
-    if (!taskId) throw new Error("WB не вернул ID задания отчёта по остаткам");
 
-    let status = "";
-    for (let attemptNo = 0; attemptNo < 18; attemptNo++) {
-      const state = await wbGet(`${STOCK_REPORT_URL}/tasks/${encodeURIComponent(taskId)}/status`, cab, false, onRetry, 5000);
-      status = String(state?.data?.status || state?.status || "").toLowerCase();
-      if (["done", "completed", "success"].includes(status)) break;
-      if (["canceled", "cancelled", "purged", "failed", "error"].includes(status))
-        throw new Error(`WB завершил формирование отчёта со статусом «${status}»`);
-      if (attemptNo === 17) throw new Error(`WB не подготовил отчёт по остаткам за 90 секунд (статус: ${status || "неизвестен"})`);
-      await sleep(5000);
-    }
+    const started = Date.now();
+    let status = "new";
+    const progress = () => {
+      const el = document.getElementById("ri" + cab);
+      if (el) el.textContent = `Остатки WB: ожидание отчёта ${Math.min(300, Math.floor((Date.now() - started)/1000))}/300 с · статус: ${status}`;
+    };
+    const timer = setInterval(progress, 1000);
+    try {
+      while (true) {
+        progress();
+        const state = await wbGet(`${STOCK_REPORT_URL}/tasks/${encodeURIComponent(taskId)}/status`, cab, false, onRetry, 5000);
+        status = String(state?.data?.status || state?.status || "").toLowerCase();
+        if (["done", "completed", "success"].includes(status)) break;
+        if (["canceled", "cancelled", "purged", "failed", "error"].includes(status)) {
+          clearTask();
+          throw new Error(`WB завершил формирование отчёта со статусом «${status}»`);
+        }
+        if (Date.now() - started >= 300000) throw new Error(`WB не подготовил отчёт по остаткам за 300 секунд (статус: ${status || "неизвестен"})`);
+        await sleep(Math.min(5000, Math.max(0, 300000 - (Date.now() - started))));
+      }
+    } finally { clearInterval(timer); }
 
     let lastDownloaded = 0;
     try { lastDownloaded = Number(localStorage.getItem(STOCK_REPORT_DOWNLOADED(cab)) || 0); } catch {}
@@ -359,6 +380,7 @@ async function loadWarehouseRemains(cab, onRetry) {
 
     if (unknown) console.warn(`Кабинет ${cab}: ${unknown} строк отчёта без артикула продавца`);
     cacheSet(STOCK_REPORT_CACHE(cab), mapped);
+    clearTask();
     return mapped;
   } catch (e) {
     throw new Error("Остатки (отчёт WB): " + e.message);
