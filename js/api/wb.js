@@ -315,11 +315,12 @@ async function loadWarehouseRemains(cab, onRetry) {
 
     const started = Date.now();
     let status = "new";
+    const progressEl = globalThis.document?.getElementById("ri" + cab);
     const progress = () => {
-      const el = document.getElementById("ri" + cab);
+      const el = progressEl;
       if (el) el.textContent = `Остатки WB: ожидание отчёта ${Math.min(300, Math.floor((Date.now() - started)/1000))}/300 с · статус: ${status}`;
     };
-    const timer = setInterval(progress, 1000);
+    const timer = progressEl ? setInterval(progress, 1000) : null;
     try {
       while (true) {
         progress();
