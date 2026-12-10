@@ -84,6 +84,7 @@ const reportWarehouse = (value) => {
   if (text.includes("новосибир") || text.includes("новосиб") || text.includes("нск")) return "Нск";
   if (text.includes("пятигор") || text.includes("пятиг") || text.includes("птг")) return "Юг";
   if (text.includes("казан") || text.includes("кзн")) return "Казань";
+  if (text.includes("краснодар")) return "Краснодар";
   return String(value || "Склад не определён").trim();
 };
 
@@ -285,10 +286,19 @@ const hasReachedSc = (item) => Boolean(item.scanAt || item.acceptedAt);
 const needsScanTime = (campaign, item) => Boolean(
   campaign.fulfillmentAt && item.acceptedAt && !item.scanAt && shiftDay(campaign.day, 7) >= todayParts.day
 );
-const scStatus = (item) => item.scanAt
-  ? "отгружена на СЦ"
-  : item.acceptedAt ? "в обработке (WB пока не указал время сканирования)"
-  : "обработка на СЦ пока не подтверждена";
+function supplyHeading(item, day) {
+  const date = formatDay(day).replace(/^0/, "");
+  return `<b>№${esc(item.id.slice(-4))} · ${esc(item.warehouse)} (${date})</b>`;
+}
+
+function scReportRow(item, day, orderCount) {
+  const quantity = Number.isFinite(orderCount) ? ` · ${orderCount} шт.` : "";
+  let status = "🟡 Ждём подтверждения от СЦ";
+  if (item.reshipmentAt) status = "🔴 Нужна повторная отгрузка";
+  else if (item.scanAt) status = `✅ На СЦ · скан ${formatTime(item.scanAt, true)}`;
+  else if (item.acceptedAt) status = "✅ В обработке (WB пока не указал время сканирования)";
+  return `${supplyHeading(item, day)}${quantity}\n${status}`;
+}
 
 const activeCampaigns = Object.values(campaigns).filter((c) =>
   Array.isArray(c.supplies) && (c.day !== yesterday || todayParts.hour >= 11 || forceReport)
@@ -379,13 +389,16 @@ for (const campaign of activeCampaigns) {
     const lines = [];
     for (const item of campaignSupplies) {
       const ids = hasReachedSc(item) ? await orderIdsForSupply(item) : item.orderIds;
-      lines.push(`№${item.id.slice(-4)} · ${item.warehouse} · ${ids?.length ?? "—"} шт. · ${scStatus(item)}`);
+      lines.push(scReportRow(item, campaign.day, ids?.length));
     }
     if (allArrived) {
       lines.push("✅ Все поставки отгружены на СЦ");
       campaign.allScannedNoticeAt = now;
     }
-    notifications.push(`Отгрузка на СЦ · поставки ${formatDay(campaign.day)}\n${lines.join("\n")}`);
+    notifications.push({
+      text: `<b>📦 Отгрузка на СЦ · поставки ${formatDay(campaign.day)}</b>\n\n${lines.join("\n\n")}`,
+      parseMode: "HTML",
+    });
     campaign.firstScanNoticeAt = now;
   }
   for (const item of newReshipments) {
@@ -393,7 +406,10 @@ for (const campaign of activeCampaigns) {
     const statusById = await orderStatuses(ids);
     const sorted = recordSortingProgress(item, ids, statusById);
     const reshipmentCount = item.reshipmentOrderIds.length;
-    notifications.push(`Приемка FBS на СЦ · ${campaign.scanDay || formatDay(campaign.day)}\n🔴 №${item.id.slice(-4)} · ${item.warehouse}: ${sorted}/${ids.length} · повторно отгрузить ${reshipmentCount} ${reshipmentCount === 1 ? "заказ" : "заказа"}`);
+    notifications.push({
+      text: `<b>📦 Приёмка FBS на СЦ</b>\n\n${supplyHeading(item, campaign.day)}\n🔴 Повторно отгрузить: ${reshipmentCount} · прошли сортировку: ${sorted} из ${ids.length}`,
+      parseMode: "HTML",
+    });
   }
 
   if (checkpointDue) {
@@ -402,10 +418,13 @@ for (const campaign of activeCampaigns) {
       const lines = [];
       for (const item of campaignSupplies) {
         const ids = await orderIdsForSupply(item);
-        lines.push(`№${item.id.slice(-4)} · ${item.warehouse} · ${ids.length} шт. · ${scStatus(item)}`);
+        lines.push(scReportRow(item, campaign.day, ids.length));
       }
       const summary = allArrived ? "✅ Все поставки отгружены на СЦ" : `Отгружено на СЦ: ${arrived.length} из ${campaignSupplies.length}`;
-      notifications.push(`Отгрузка на СЦ · поставки ${formatDay(campaign.day)} · контроль через 30 минут\n${lines.join("\n")}\n${summary}`);
+      notifications.push({
+        text: `<b>📦 Отгрузка на СЦ · поставки ${formatDay(campaign.day)}</b>\nКонтроль через 30 минут\n\n${lines.join("\n\n")}\n\n${summary}`,
+        parseMode: "HTML",
+      });
       if (allArrived) campaign.allScannedNoticeAt = now;
     }
   }
@@ -473,7 +492,10 @@ if (forceReport || reportChats.size) {
   console.log("Отправлен полный ручной отчёт");
 }
 if (notifications.length) {
-  for (const notification of notifications) await telegram(notification);
+  for (const notification of notifications) {
+    if (typeof notification === "string") await telegram(notification);
+    else await telegram(notification.text, notification.parseMode);
+  }
 }
 
 // Keep recent campaigns so a supply that takes several days remains monitored.
