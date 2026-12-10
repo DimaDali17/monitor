@@ -26,9 +26,12 @@ import { esc } from "./utils.js";
 import { exportBlock } from "./export.js";
 
 let curTab = 1;
+const loadingCabs = new Set();
 
 /* ══ Загрузка кабинета ══ */
 async function reload(n, force = false) {
+  if (loadingCabs.has(n)) return;
+  loadingCabs.add(n);
   const view = document.getElementById("v" + n);
   const btn = document.getElementById("rb" + n);
 
@@ -80,6 +83,7 @@ async function reload(n, force = false) {
       <button class="loadbtn" onclick="App.reload(${n},true)">↻ Попробовать снова</button>`;
     if (curTab === 4) logConso(`${cabName(n)}: ошибка — ${e.message}`);
   } finally {
+    loadingCabs.delete(n);
     btn && (btn.disabled = false);
   }
 }
@@ -101,6 +105,7 @@ function go(n) {
 
   /* Сами не грузим: WB считает лимит по ключу, и лишний поход за
      кабинетом, который никто не открывал, — это чужой бан. */
+  if (loadingCabs.has(n)) return;
   if (D[n]) renderCabinet(n);
   else document.getElementById("v" + n).innerHTML =
     `<div class="lm">Кабинет «${cabName(n)}» ещё не загружен
