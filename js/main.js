@@ -12,7 +12,7 @@ import { loadAds } from "./api/ads.js";
 import { repaintAds, setAdPer, setAdRows, togAdQ, togAdQAll } from "./render/ads.js";
 import { loadProfitData, setProfitInput, repaintProfitability, toggleProfit, toggleProfitTable, sortProfit } from "./render/profitability.js";
 import { repaintPlan, setPlanUnit, setPlanBase, setPlanPer, setSeasMode, setPlanRows } from "./render/plan.js";
-import { loadWB, loadWbSellerPrices } from "./api/wb.js";
+import { loadWB, loadWbSellerPrices, refreshWBOrders } from "./api/wb.js";
 import { loadReturns, RETURNS } from "./api/returns.js";
 import { repaintReturns } from "./render/returns.js";
 import { loadOZ } from "./api/ozon.js";
@@ -407,6 +407,27 @@ function init() {
 
   document.getElementById("verBtn").textContent = VERSION;
   checkVersion();
+
+  /* Заказы WB: лёгкое обновление без повторной загрузки остатков. */
+  let refreshingOrders = false;
+  setInterval(async () => {
+    if (refreshingOrders || !loadPass() || loadingCabs.size) return;
+    refreshingOrders = true;
+    try {
+      for (const n of [1, 2]) {
+        if (!D[n] || loadingCabs.size) continue;
+        loadingCabs.add(n);
+        try {
+          if (await refreshWBOrders(n)) {
+            renderCabinet(n);
+            if (curTab === 4) renderConso();
+            console.log("WB: заказы обновлены", n, new Date().toLocaleTimeString());
+          }
+        } catch (e) { console.warn("WB: автообновление заказов", n, e.message); }
+        finally { loadingCabs.delete(n); }
+      }
+    } finally { refreshingOrders = false; }
+  }, 5 * 60 * 1000);
 
   /* Возвраты к выдаче — обновляем каждые 15 минут, пока страница открыта */
   setInterval(() => {
