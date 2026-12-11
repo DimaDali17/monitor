@@ -7,6 +7,8 @@ import { adsProductIndex, filterFor } from "./ads.js";
 const BASE_DAYS = 7;
 const LEVELS = { subject: "Предмет", group: "Группа", article: "Артикул" };
 const NO_GROUP = "Без группы в справочнике";
+const THERMAL_SOCK_GROUPS = ["нумы", "кролик", "каши", "аляска"];
+const PRIORITY_GROUPS = [...THERMAL_SOCK_GROUPS, "майки ef", "шорты"];
 let level = "group";
 
 export function setDailyReviewLevel(value) {
@@ -130,25 +132,23 @@ function valueCells(row, adsReady, article = false) {
     <span class="base">${ratio(b)}</span>`;
 }
 
-function isPriority(row) {
-  const subject = row.subject.trim().toLowerCase();
-  const group = row.group.trim().toLowerCase().replaceAll("_", " ");
-  return /^(?:термо\s*)?(?:носки|шорты|майки)$/.test(subject) ||
-    /^(?:шорты|муж шорты|майки ef|майки ess)$/.test(group);
+function priorityRank(row) {
+  return PRIORITY_GROUPS.indexOf(row.group.trim().toLowerCase().replace(/\s+/g, " "));
 }
 
 export function dailyReviewHTML(vm) {
   const data = reviewData(vm);
   const { ads, adsReady, articles } = data;
   const total = rollup("Всего", articles);
-  const priority = articles.filter(isPriority);
-  const other = articles.filter((article) => !isPriority(article));
+  const priority = articles.filter((row) => priorityRank(row) >= 0)
+    .sort((a, b) => priorityRank(a) - priorityRank(b) || sorted(a, b));
+  const other = articles.filter((row) => priorityRank(row) < 0);
   const noStock = "<span></span><span></span><span></span>";
   const renderArticle = (row) => `<div class="daily-review-row article">
     <span>${row.knownArticle ? `<button type="button" class="daily-review-article" title="Применить фильтр по артикулу" data-article="${esc(row.name)}" onclick="App.addFA(1,this.dataset.article)">${esc(row.name)}</button>` : esc(row.name)}</span>
     ${valueCells(row, adsReady, true)}${stockCells(row)}</div>`;
 
-  const renderRows = (items, openFirst = false) => {
+  const renderRows = (items, ordered = false) => {
     if (level === "article") return items.map(renderArticle).join("");
     const grouped = new Map();
     for (const article of items) {
@@ -156,20 +156,28 @@ export function dailyReviewHTML(vm) {
       if (!grouped.has(name)) grouped.set(name, []);
       grouped.get(name).push(article);
     }
-    const groups = [...grouped].map(([name, members]) => ({ ...rollup(name, members), members })).sort(sorted);
-    return groups.map((row, i) => {
+    const groups = [...grouped].map(([name, members]) => ({ ...rollup(name, members), members }));
+    if (!ordered) groups.sort(sorted);
+    const open = ordered ? groups.reduce((lowest, row) =>
+      countDelta(row) < (lowest ? countDelta(lowest) : 0) ? row : lowest, null) : null;
+    return groups.map((row) => {
       const unavailable = row.members.filter((x) => x.knownArticle && x.baseline.qty > 0 && x.fbw === 0).length;
-      return `<details${openFirst && i === 0 && countDelta(row) < 0 ? " open" : ""}>
+      return `<details${row === open ? " open" : ""}>
         <summary class="daily-review-row"><span><strong>${esc(row.name)}</strong></span>
           ${valueCells(row, adsReady)}<span></span><span></span><span>${unavailable ? `Без FBW: ${unavailable} арт.` : ""}</span></summary>
         ${row.members.map(renderArticle).join("")}</details>`;
     }).join("");
   };
 
-  const rows = renderRows(priority, true);
+  const socks = priority.filter((row) => priorityRank(row) < THERMAL_SOCK_GROUPS.length);
+  const remaining = priority.filter((row) => priorityRank(row) >= THERMAL_SOCK_GROUPS.length);
+  const rows = level === "subject" ? renderRows(priority, true) :
+    (socks.length ? `<div class="daily-review-row header"><span>Термоноски</span>
+      ${valueCells(rollup("Термоноски", socks), adsReady)}${noStock}</div>${renderRows(socks, true)}` : "") +
+    renderRows(remaining, true);
   const otherRows = other.length ? `<details class="daily-review-other">
-    <summary class="daily-review-row"><span><strong>Остальные товары</strong> <span class="base">${number(other.length)} арт.</span></span>
-      ${valueCells(rollup("Остальные товары", other), adsReady)}${noStock}</summary>
+    <summary class="daily-review-row"><span><strong>Остальное</strong> <span class="base">${number(other.length)} арт.</span></span>
+      ${valueCells(rollup("Остальное", other), adsReady)}${noStock}</summary>
     ${renderRows(other)}</details>` : "";
 
   const date = (day) => day.slice(8, 10) + "." + day.slice(5, 7);
