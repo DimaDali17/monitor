@@ -2,7 +2,7 @@ import { VERSION } from "./config.js";
 import { repaintOzonChart, setChartWx } from "./render/chart.js";
 import {
   D, VM, EXP, EXS, EXFS, EXD, EXA, DRW, DP, OA, OAD, OAF, OAC, SS, DS, FSS, FA, FP,
-  CM, CV, CP, GB, DV, CD, FG, OFM, CONSO, cabName, STF, STO,
+  CM, CV, CP, GB, DV, DEMAND_COMPARE, CD, FG, OFM, CONSO, cabName, STF, STO,
 } from "./state.js";
 import { L1, L2, L3 } from "./logos.js";
 import { loadPass, login, logout as dropPass } from "./api/auth.js";
@@ -202,6 +202,11 @@ const App = {
   },
 
   /* график */
+  showDemandComparison() { DEMAND_COMPARE.active = true; renderCabinet(1); },
+  setDemandPeriod(n, mode) {
+    if (n === 1) DEMAND_COMPARE.active = false;
+    App.setChartMode(n, mode);
+  },
   setChartMode(n, m) { CM[n] = m; renderCabinet(n); if (n === 3) updateOzonBuyerPrices(); },
   setChartVal(n, v) { CV[n] = v; renderCabinet(n); },
   togChartPrice(n) { CP[n] = !CP[n]; renderCabinet(n); },

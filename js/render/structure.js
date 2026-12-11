@@ -1,7 +1,75 @@
-import { VM, CM, GB, DV, FP, FG, FA } from "../state.js";
+import { VM, CM, GB, DV, DEMAND_COMPARE, FP, FG, FA } from "../state.js";
 import { esc, iso, q, wbPrice } from "../utils.js";
 import { artGroup } from "../api/sheets.js";
 import { expectedProfitByArticle, profitabilityOrders } from "./profitability.js";
+
+
+const formatQty = (value) => value.toLocaleString("ru-RU");
+const signedQty = (value) => (value < 0 ? "−" : value > 0 ? "+" : "") + formatQty(Math.abs(value));
+const deltaClass = (delta) => delta < 0 ? "down" : delta > 0 ? "up" : "";
+
+function demandComparison(n, orders, keyOf) {
+  // Статистика WB без смещения уже приходит по Москве. Явное смещение приводим к МСК.
+  const moscowOffset = 3 * 3600000;
+  const toMoscow = (timestamp) => new Date(timestamp + moscowOffset).toISOString();
+  const now = Date.now();
+  const todayDate = toMoscow(now).slice(0, 10);
+  const yesterdayDate = toMoscow(now - 86400000).slice(0, 10);
+  const end = toMoscow(now).slice(11, 13) + ":00";
+  const groups = new Map();
+
+  for (const order of orders) {
+    let date = String(order.date || "");
+    if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(date)) {
+      const timestamp = Date.parse(date);
+      if (!Number.isFinite(timestamp)) continue;
+      date = toMoscow(timestamp);
+    }
+    const day = date.slice(0, 10);
+    if (day !== todayDate && day !== yesterdayDate) continue;
+    const time = date.slice(11, 16);
+    if (!/^\d{2}:\d{2}$/.test(time) || time >= end) continue;
+
+    const name = keyOf(order.supplierArticle, order.subject || order.category);
+    const counts = groups.get(name) || { today: 0, yesterday: 0 };
+    counts[day === todayDate ? "today" : "yesterday"] += Number(order.quantity) || 1;
+    groups.set(name, counts);
+  }
+
+  const rows = [...groups].map(([name, counts]) => ({
+    name, ...counts, delta: counts.today - counts.yesterday,
+  })).sort((a, b) => a.delta - b.delta || b.today - a.today || a.name.localeCompare(b.name, "ru"));
+  const max = rows.reduce((largest, row) => Math.max(largest, row.today, row.yesterday), 1);
+  const today = rows.reduce((sum, row) => sum + row.today, 0);
+  const yesterday = rows.reduce((sum, row) => sum + row.yesterday, 0);
+  const delta = today - yesterday;
+  const pct = yesterday ? Math.round(100 * delta / yesterday) : null;
+  const percent = pct === null ? "" : " (" + signedQty(pct) + "%)";
+  const dayLabel = (day) => day.slice(8, 10) + "." + day.slice(5, 7);
+
+  const bar = (label, qty, series) => `<span class="demand-pair-bar ${series}">
+    <span class="demand-pair-label">${label}</span>
+    <span class="demand-pair-track" aria-hidden="true"><span style="width:${100 * qty / max}%"></span></span>
+    <span class="demand-pair-number">${formatQty(qty)}</span>
+  </span>`;
+  const bars = rows.map(({ name, today, yesterday, delta }) => {
+    const act = name === "— без группы —" || name === "—" ? "" : `onclick="App.structDrill(${n},'${esc(q(name))}')"`;
+    const content = `<span class="demand-pair-head"><span class="demand-pair-name">${esc(name)}</span>
+      <span class="demand-pair-delta ${deltaClass(delta)}">${signedQty(delta)} шт.</span></span>
+      ${bar("Сегодня", today, "today")}${bar("Вчера", yesterday, "yesterday")}`;
+    return act
+      ? `<button type="button" class="demand-pair" title="${esc(name)} — раскрыть" ${act}>${content}</button>`
+      : `<div class="demand-pair" title="${esc(name)}">${content}</div>`;
+  }).join("");
+  return {
+    hasRows: rows.length > 0,
+    html: `<div class="demand-pair-summary">
+      <div class="demand-pair-period">${dayLabel(todayDate)} и ${dayLabel(yesterdayDate)} · 00:00–${end} МСК</div>
+      <div>Сегодня <strong>${formatQty(today)}</strong> · Вчера <strong>${formatQty(yesterday)}</strong> ·
+        <strong class="demand-pair-delta ${deltaClass(delta)}">${signedQty(delta)} шт.${percent}</strong></div>
+    </div>${bars || '<div class="em">Нет заказов за этот интервал</div>'}`,
+  };
+}
 
 /* Структура спроса = навигатор по заказам за период (вчера/день/неделя/месяц).
    Уровень выбирается переключателем Предмет/Группа/Артикул (GB); фильтры FP/FG/FA — область (scope).
@@ -12,13 +80,15 @@ export function structureHTML(n) {
   const vm = VM[n];
   if (!vm) return "";
   const mode = CM[n] || "day";
-  const valueMode = DV[n] || "qty";
+  const compare = n === 1 && DEMAND_COMPARE.active;
+  const valueMode = compare ? "qty" : DV[n] || "qty";
   const type = vm.isOz ? "oz" : "wb";
   const modeName = mode === "day" ? "сегодня" : mode === "yesterday" ? "вчера" : mode === "week" ? "неделя" : mode === "twoMonths" ? "2 месяца" : "месяц";
 
   /* Заказы за диапазон — тот же принцип, что и в графике */
   let orders;
-  if (type === "wb") orders = profitabilityOrders(vm,n);
+  if (compare) orders = [];
+  else if (type === "wb") orders = profitabilityOrders(vm,n);
   else if (mode === "week") orders = vm.orders7 || [];
   else if (mode === "month" || mode === "twoMonths") {
     const span = mode === "twoMonths" ? 60 : 30;
@@ -106,13 +176,14 @@ export function structureHTML(n) {
   const bars = shown.map(([name, item]) => row(name, item)).join("");
 
   /* Переключатель периода — над структурой, т.к. он влияет на неё (и на график) */
-  const onp = (k) => (mode === k ? "on" : "");
-  const periodTog = `<span class="ctog">
-      <button class="${onp("day")}" onclick="App.setChartMode(${n},'day')">День</button>
-      <button class="${onp("yesterday")}" onclick="App.setChartMode(${n},'yesterday')">Вчера</button>
-      <button class="${onp("week")}" onclick="App.setChartMode(${n},'week')">Неделя</button>
-      <button class="${onp("month")}" onclick="App.setChartMode(${n},'month')">Месяц</button>
-      <button class="${onp("twoMonths")}" onclick="App.setChartMode(${n},'twoMonths')">2 мес.</button>
+  const onp = (k) => (!compare && mode === k ? "on" : "");
+  const periodTog = `<span class="ctog demand-period">
+      <button class="${onp("day")}" onclick="App.setDemandPeriod(${n},'day')">День</button>
+      <button class="${onp("yesterday")}" onclick="App.setDemandPeriod(${n},'yesterday')">Вчера</button>
+      <button class="${onp("week")}" onclick="App.setDemandPeriod(${n},'week')">Неделя</button>
+      <button class="${onp("month")}" onclick="App.setDemandPeriod(${n},'month')">Месяц</button>
+      <button class="${onp("twoMonths")}" onclick="App.setDemandPeriod(${n},'twoMonths')">2 мес.</button>
+      ${n === 1 ? `<button class="${compare ? "on" : ""}" aria-pressed="${compare}" onclick="App.showDemandComparison()">К этому часу</button>` : ""}
     </span>`;
 
   const valueButton=(value,label)=>`<button class="${valueMode===value?"on":""}" onclick="App.setDemandValue(${n},'${value}')">${label}</button>`;
@@ -135,18 +206,20 @@ export function structureHTML(n) {
   if (FA[n].length) parts.push(`<span style="font-weight:600">${esc(FA[n].join(", "))}</span>`);
   const crumbs = parts.join(' <span style="color:var(--ink3)">▸</span> ');
 
+  const comparison = compare ? demandComparison(n, vm.allOrders || [], keyOf) : null;
+
   return `<div class="filter-bar" style="margin-bottom:0">
     <div class="sh" style="margin-bottom:6px;flex-wrap:wrap;gap:6px">
       <span class="st">Структура спроса
-        <span style="color:var(--ink3);font-weight:400;font-size:11px">· по ${lvlName} · ${valueMode==="qty"?`${totalQty} шт`:valueMode==="price"?`${totalQty} шт · ср. цена ${valueText(totalValue)}`:valueText(totalValue)}</span></span>
+        <span style="color:var(--ink3);font-weight:400;font-size:11px">· по ${lvlName}${compare ? "" : ` · ${valueMode==="qty"?`${totalQty} шт`:valueMode==="price"?`${totalQty} шт · ср. цена ${valueText(totalValue)}`:valueText(totalValue)}`}</span></span>
       ${periodTog}
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
-      ${levelTog}${valueTog}
-      <span style="font-size:10px;min-width:0">${crumbs}${canDrill && shown.length ? `<span style="color:var(--ink3);margin-left:6px">клик — глубже</span>` : ""}</span>
+      ${levelTog}${compare ? "" : valueTog}
+      <span style="font-size:10px;min-width:0">${crumbs}${canDrill && (comparison?.hasRows ?? shown.length) ? `<span style="color:var(--ink3);margin-left:6px">клик — глубже</span>` : ""}</span>
     </div>
     <div style="padding-right:2px">
-      ${bars || '<div class="em">Нет заказов за период</div>'}
+      ${comparison?.html ?? (bars || '<div class="em">Нет заказов за период</div>')}
     </div>
   </div>`;
 }
