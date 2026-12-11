@@ -1,5 +1,6 @@
-import { CM, CV, CP, CD, GB, FP, FG } from "../state.js";
+import { D, VM, CM, CV, CP, CD, GB, FP, FG } from "../state.js";
 import { wbPrice, ozRev, iso, esc, q } from "../utils.js";
+import { isCanceledPosting } from "../api/ozon-buyer-prices.js";
 import { artGroup, artColor } from "../api/sheets.js";
 import { WX, loadWeather } from "../api/weather.js";
 
@@ -30,6 +31,11 @@ const PRICE = "#1F1B16";   /* линия «Цена на сайте» */
 const rub = (v) => Math.round(v).toLocaleString("ru") + " ₽";
 const PRICE_MIN_SPAN = 0.6;   /* минимальный размах шкалы цены: 60% от средней (±30%) */
 
+export function repaintOzonChart() {
+  const chart = document.getElementById("oz-orders-chart");
+  if (chart && VM[3]) chart.outerHTML = chartHTML(3, VM[3], "oz");
+}
+
 export function chartHTML(n, vm, type) {
   if (!vm) return "";
   const mode = CM[n] || "day";
@@ -45,7 +51,15 @@ export function chartHTML(n, vm, type) {
     const dt = type === "wb" ? o.date : o.in_process_at || o.created_at;
     return dt ? new Date(dt).getHours() : 0;
   };
+  const isOz = type === "oz";
   const price = type === "wb" ? wbPrice : ozRev;
+  const paidByPosting = isOz ? D[n]?.ozPaidByPosting : null;
+  const priceLabel = isOz ? "Оплачено покупателем" : "Цена на сайте";
+  const sectionId = isOz ? ' id="oz-orders-chart"' : "";
+  const buyerPrice = (o, p) => {
+    if (!o.posting_number || p.sku == null || !Object.hasOwn(paidByPosting || {}, o.posting_number)) return null;
+    return paidByPosting[o.posting_number]?.[String(p.sku)] ?? null;
+  };
   const fv = (v) => (isRev ? (v >= 1000 ? Math.round(v / 1000) + "к" : Math.round(v)) : Math.round(v));
 
   /* ── Шкала интервалов: дни/часы + функция «дата заказа → индекс» ── */
@@ -80,8 +94,14 @@ export function chartHTML(n, vm, type) {
   const showPrice = CP[n] !== false;
   const pSum = Array(N).fill(0), pQty = Array(N).fill(0);
   const pSeg = {};   /* сегмент «Глубже» → интервал → [сумма, шт] (для подсказки) */
+  const pMissing = Array(N).fill(0);
   const addPrice = (i, rubles, qty, seg) => {
-    if (i < 0 || i >= N || !(rubles > 0) || !(qty > 0)) return;
+    if (i < 0 || i >= N || !(qty > 0)) return;
+    if (isOz && rubles === null) {
+      pMissing[i] += qty;
+      return;
+    }
+    if (isOz ? !Number.isFinite(rubles) || rubles < 0 : !(rubles > 0)) return;
     pSum[i] += rubles; pQty[i] += qty;
     if (seg != null) { const a = ((pSeg[seg] ||= {})[i] ||= [0, 0]); a[0] += rubles; a[1] += qty; }
   };
@@ -127,7 +147,7 @@ export function chartHTML(n, vm, type) {
        Иначе +5–10% цены рисуется как взлёт на всю высоту графика. */
     const dMin = Math.min(...pts.map((p) => p.v)), dMax = Math.max(...pts.map((p) => p.v));
     const mid = (dMin + dMax) / 2;
-    const span = Math.max((dMax - dMin) * 1.3, mid * PRICE_MIN_SPAN);
+    const span = Math.max((dMax - dMin) * 1.3, mid * PRICE_MIN_SPAN, isOz ? 10 : 0);
     let lo = Math.max(0, mid - span / 2), hi = lo + span;
     const step = span > 2000 ? 100 : span > 400 ? 50 : 10;            /* круглые отметки шкалы */
     lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
@@ -152,7 +172,9 @@ export function chartHTML(n, vm, type) {
     const iMin = pts[vs.indexOf(Math.min(...vs))].i, iMax = pts[vs.indexOf(Math.max(...vs))].i;
     const lbl = new Set([pts[0].i, pts[pts.length - 1].i, iMin, iMax]);
     for (const p of pts) {
-      let tip = `${labelOf(p.i)} · цена на сайте: ${rub(p.v)} (среднее по ${pQty[p.i]} шт)`;
+      let tip = isOz
+        ? `${labelOf(p.i)} · оплачено покупателем: ${rub(p.v)} (среднее по ${pQty[p.i]}${pMissing[p.i] ? " из " + (pQty[p.i] + pMissing[p.i]) : ""} шт)`
+        : `${labelOf(p.i)} · цена на сайте: ${rub(p.v)} (среднее по ${pQty[p.i]} шт)`;
       if (segs) {
         const parts = segs.map((sg) => { const a = pSeg[sg] && pSeg[sg][p.i]; return a && a[1] ? `${sg}: ${rub(a[0] / a[1])}` : null; }).filter(Boolean);
         if (parts.length > 1) tip += "\n" + parts.join("\n");
@@ -194,13 +216,15 @@ export function chartHTML(n, vm, type) {
     const vs = []; for (let i = 0; i < N; i++) { const v = avgAt(i); if (v != null) vs.push(v); }
     if (vs.length < 2) return "";
     const mn = Math.min(...vs), mx = Math.max(...vs);
+    if (isOz && mn === 0) return "";
     const pct = Math.round((mx / mn - 1) * 100);
     return `<span style="color:var(--ink3);margin-left:6px">· ${Math.round(mn).toLocaleString("ru")}–${Math.round(mx).toLocaleString("ru")} ₽, разброс ${pct}%</span>`;
   };
   const priceLegend = (inline) => {
-    if (!showPrice || !pQty.some((q) => q > 0)) return "";
+    if (!showPrice) return "";
+    if (!pQty.some((q) => q > 0)) return isOz ? '<span style="font-size:10px;color:var(--ink3)">Оплачено покупателем: данных для линии пока нет</span>' : "";
     const item = `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;color:var(--ink2);white-space:nowrap">
-      <svg width="16" height="9"><line x1="0" y1="4.5" x2="16" y2="4.5" stroke="${PRICE}" stroke-width="1.4"/><circle cx="8" cy="4.5" r="2.3" fill="#fff" stroke="${PRICE}" stroke-width="1.2"/></svg>Цена на сайте, ₽/шт (шкала справа)${rangeNote()}</span>`;
+      <svg width="16" height="9"><line x1="0" y1="4.5" x2="16" y2="4.5" stroke="${PRICE}" stroke-width="1.4"/><circle cx="8" cy="4.5" r="2.3" fill="#fff" stroke="${PRICE}" stroke-width="1.2"/></svg>${priceLabel}, ₽/шт (шкала справа)${rangeNote()}${isOz && pMissing.some(Boolean) ? " · по заказам с доступной ценой" : ""}</span>`;
     return inline ? item : `<div style="display:flex;gap:14px;margin-bottom:6px">${item}</div>`;
   };
 
@@ -212,7 +236,7 @@ export function chartHTML(n, vm, type) {
         <button class="${cd.deep ? "on" : ""}" onclick="App.chartDeep(${n},true)">Глубже</button>
       </span>
       <span class="ctog">
-        <button class="${showPrice ? "on" : ""}" onclick="App.togChartPrice(${n})" data-tip="Линия — средняя цена на сайте за штуку (финиш-прайс) по каждому интервалу, шкала справа">— Цена</button>
+        <button class="${showPrice ? "on" : ""}" onclick="App.togChartPrice(${n})" data-tip="${isOz ? "Средняя оплата покупателя за штуку по интервалу, без отменённых заказов" : "Линия — средняя цена на сайте за штуку (финиш-прайс) по каждому интервалу, шкала справа"}">— Цена</button>
         <button class="${WX_MODE === "day" ? "on" : ""}" onclick="App.setChartWx(${n},'day')" data-tip="Максимальная температура за сутки в Москве">☀️ День</button>
         <button class="${WX_MODE === "night" ? "on" : ""}" onclick="App.setChartWx(${n},'night')" data-tip="Минимальная температура за сутки в Москве">🌙 Ночь</button>
       </span>
@@ -238,7 +262,11 @@ export function chartHTML(n, vm, type) {
       if (i < 0) return;
       cur[i] += valOf(o);
       if (type === "wb") addPrice(i, price(o) * (o.quantity || 1), o.quantity || 1);
-      else (o.products || []).forEach((p) => addPrice(i, parseFloat(p.price || p.offer_price || 0) * (p.quantity || 1), p.quantity || 1));
+      else if (!isCanceledPosting(o)) (o.products || []).forEach((p) => {
+        const unit = buyerPrice(o, p);
+        const quantity = p.quantity || 1;
+        addPrice(i, unit === null ? null : unit * quantity, quantity);
+      });
     });
 
     /* Вчерашние продажи по тем же часам — бледно-серые «призрачные» колонки рядом.
@@ -273,7 +301,7 @@ export function chartHTML(n, vm, type) {
         if (cur[i] > 0) tops += `<text x="${bx + bW / 2}" y="${by - 4}" text-anchor="middle" font-size="${lblFs + 1}" fill="var(--ink)" font-weight="700" paint-order="stroke" stroke="#fff" stroke-width="2.5">${fv(cur[i])}</text>`;
       }
     }
-    return `<div class="sec" style="margin-bottom:14px">
+    return `<div class="sec"${sectionId} style="margin-bottom:14px">
       <div class="sh"><span class="st">${isRev ? "Выручка" : "Заказы"} · ${modeName}${ghost ? ` <span style="color:var(--ink3);font-weight:400;font-size:11px">· серым — вчера</span>` : ""}</span>${controls}</div>
       <div class="tw" style="padding:8px">
         ${priceLegend()}
@@ -306,7 +334,9 @@ export function chartHTML(n, vm, type) {
         const art = baseOz(p.offer_id);
         const g = artGroup(art);
         const qy = p.quantity || 1;
-        classify.push({ i, predmet: (p.name || "").split(" ")[0] || (g && g.predmet) || "—", group: (g && g.kratko) || "— без группы —", art: art || "—", val: isRev ? orev * (qy / tot) : qy, pr: parseFloat(p.price || p.offer_price || 0) * qy, qy });
+        const canceled = isCanceledPosting(o);
+        const unit = canceled ? null : buyerPrice(o, p);
+        classify.push({ i, predmet: (p.name || "").split(" ")[0] || (g && g.predmet) || "—", group: (g && g.kratko) || "— без группы —", art: art || "—", val: isRev ? orev * (qy / tot) : qy, pr: unit === null ? null : unit * qy, qy, canceled });
       }
     }
   });
@@ -327,7 +357,7 @@ export function chartHTML(n, vm, type) {
   ev.forEach((e) => {
     const k = topSet.has(catOf(e)) ? catOf(e) : "Прочее";
     per[k][e.i] += e.val;
-    addPrice(e.i, e.pr, e.qy, k);
+    if (!e.canceled) addPrice(e.i, e.pr, e.qy, k);
   });
 
   const segOrder = [...top, ...(hasOther ? ["Прочее"] : [])];
@@ -372,7 +402,7 @@ export function chartHTML(n, vm, type) {
       <span style="flex:0 0 9px;width:9px;height:9px;border-radius:50%;background:${colorOf(seg)}"></span>${esc(shortName(seg))}</span>`
   ).join("");
 
-  return `<div class="sec" style="margin-bottom:14px">
+  return `<div class="sec"${sectionId} style="margin-bottom:14px">
     <div class="sh"><span class="st">${isRev ? "Выручка" : "Заказы"} · ${modeName} <span style="color:var(--ink3);font-weight:400;font-size:11px">· ${levelName} · раскрывается сверху в «Структуре спроса»</span></span>${controls}</div>
     <div class="tw" style="padding:8px">
       <div style="display:flex;flex-wrap:wrap;gap:6px 14px;margin-bottom:8px">${legend}${priceLegend(true)}</div>
