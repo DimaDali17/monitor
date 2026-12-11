@@ -173,12 +173,22 @@ async function telegramUpdates(offset) {
 
 const isStartMessage = (text) => /^\/start(?:@\w+)?(?:\s.*)?$/i.test(String(text || "").trim());
 const isFbsReportMessage = (text) => /^\/fbs(?:@ef_return_bot)?$/i.test(String(text || "").trim());
-const isFfPickupMessage = (text) => {
+function parseFfPickupMessage(text) {
   const value = String(text || "").trim().toLocaleLowerCase("ru-RU").replace(/ё/g, "е").replace(/[.!?]+$/g, "").trim();
-  return /^(?:фф|фулфилмент)\s+забрал(?:\s+товар)?$/.test(value)
-    || /^\/(?:ff|fulfillment)(?:@\w+)?(?:\s+забрал)?$/.test(value)
-    || /^@ef_return_bot\s*\/(?:ff|fulfillment)$/i.test(value);
-};
+  const match = value.match(/^\/(?:ff|fulfillment)(?:@\w+)?(?:\s+забрал)?(?:\s+(.+))?$/)
+    || value.match(/^@ef_return_bot\s*\/(?:ff|fulfillment)(?:\s+(.+))?$/)
+    || value.match(/^(?:фф|фулфилмент)\s+забрал(?:\s+товар)?(?:\s+(?:в\s+)?(\d\S*))?$/);
+  return match ? { time: match[1] ?? null } : null;
+}
+
+function resolveFfPickupTime(time, sentAt, pickupDay) {
+  if (time === null) return { startedAt: sentAt };
+  const match = time.match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+  if (!match) return { error: "Укажи время по Москве в формате ЧЧ:ММ. Например: /ff@ef_return_bot 12:45." };
+  const startedAt = Date.parse(`${pickupDay}T${match[1].padStart(2, "0")}:${match[2]}:00+03:00`);
+  if (startedAt > sentAt) return { error: "Время приезда ФФ не может быть позже отправки сообщения. Проверь время по Москве." };
+  return { startedAt };
+}
 
 const prior = (() => {
   try { return JSON.parse(fs.readFileSync(STATE_PATH, "utf8")); } catch { return {}; }
@@ -273,15 +283,15 @@ try {
     const message = update.message;
     if (!message?.chat?.id || message.from?.is_bot) continue;
     const chatId = String(message.chat.id);
-    const isFfCommand = isFfPickupMessage(message.text);
+    const ffCommand = parseFfPickupMessage(message.text);
     const isFbsCommand = isFbsReportMessage(message.text);
     if (!allowedChats.has(chatId)) {
-      if (isFfCommand) commandStats.ffFromOtherChat++;
+      if (ffCommand) commandStats.ffFromOtherChat++;
       if (isFbsCommand) commandStats.fbsFromOtherChat++;
       continue;
     }
     if (isStartMessage(message.text)) {
-      await telegramTo(chatId, "Команда для начала отсчёта: /ff — ФФ забрал все поставки из вчерашнего списка. /fbs — полный отчёт по поставкам. Днём бот проверяет сообщения каждые 15 минут.");
+      await telegramTo(chatId, "/ff — ФФ забрал все поставки из вчерашнего списка. /ff 12:45 — указать фактическое время приезда ФФ по Москве. Без времени беру время сообщения. /fbs — полный отчёт по поставкам.");
       continue;
     }
     if (isFbsCommand) {
@@ -289,15 +299,20 @@ try {
       reportChats.add(chatId);
       continue;
     }
-    if (!isFfCommand) continue;
+    if (!ffCommand) continue;
     commandStats.ffFromAllowedChat++;
 
-    const startedAt = Number(message.date) * 1000;
-    if (!Number.isFinite(startedAt) || startedAt > now || now - startedAt > 24 * HOUR) {
+    const sentAt = Number(message.date) * 1000;
+    if (!Number.isFinite(sentAt) || sentAt > now || now - sentAt > 24 * HOUR) {
       await telegramTo(chatId, "Не запускаю отсчёт: сообщение слишком старое. Напиши «ФФ забрал» ещё раз.");
       continue;
     }
-    const pickupDay = mskParts(startedAt).day;
+    const pickupDay = mskParts(sentAt).day;
+    const { startedAt, error } = resolveFfPickupTime(ffCommand.time, sentAt, pickupDay);
+    if (error) {
+      await telegramTo(chatId, error);
+      continue;
+    }
     const campaignDay = shiftDay(pickupDay, -1);
     const campaign = campaigns[campaignDay];
     if (!campaign || !campaign.supplies?.length) {
@@ -311,8 +326,9 @@ try {
     }
     campaign.fulfillmentAt = startedAt;
     campaign.fulfillmentScanNotices = {};
-    await telegramTo(chatId, `⏱ Принял «ФФ забрал» за ${formatDay(campaignDay)}. Начало отсчёта: ${formatTime(startedAt)} МСК. Проверяю все ${campaign.supplies.length} поставок до сканирования на СЦ.`);
-    console.log(`Отсчёт ФФ для поставок ${formatDay(campaignDay)} начат по сообщению ${new Date(startedAt).toISOString()}`);
+    const timeLabel = ffCommand.time === null ? "время сообщения" : "указанное время";
+    await telegramTo(chatId, `⏱ Принял «ФФ забрал» за ${formatDay(campaignDay)}. Начало отсчёта: ${formatTime(startedAt)} МСК (${timeLabel}). Проверяю все ${campaign.supplies.length} поставок до сканирования на СЦ.`);
+    console.log(`Отсчёт ФФ для поставок ${formatDay(campaignDay)}: ${new Date(startedAt).toISOString()} (${timeLabel})`);
   }
   console.log(`Входящие Telegram: ${JSON.stringify(commandStats)}`);
 } catch (error) {
@@ -403,18 +419,6 @@ for (const campaign of activeCampaigns) {
       }
     } catch (error) {
       console.warn("Не удалось уточнить сортировку поставок без времени сканирования:", String(error).slice(0, 100));
-    }
-  }
-  if (campaign.fulfillmentAt) {
-    campaign.fulfillmentScanNotices ||= {};
-    const acceptedAfterFf = campaignSupplies.filter((item) => item.scanAt > campaign.fulfillmentAt
-      && !campaign.fulfillmentScanNotices[item.id]);
-    if (acceptedAfterFf.length) {
-      const lines = acceptedAfterFf.map((item) => {
-        campaign.fulfillmentScanNotices[item.id] = item.scanAt;
-        return `✅ №${item.id.slice(-4)} · ${item.warehouse} · скан СЦ ${formatTime(item.scanAt)} · от ФФ до СЦ ${formatElapsed(item.scanAt - campaign.fulfillmentAt)}`;
-      });
-      notifications.push(`⏱ ФФ забрал · поставки ${formatDay(campaign.day)}\n${lines.join("\n")}`);
     }
   }
   const arrived = campaignSupplies.filter(hasReachedSc);
@@ -517,6 +521,21 @@ for (const campaign of activeCampaigns) {
   if (!campaign.lastSortingReportAt || newlySorted || newReshipments.length) {
     notifications.push(...sortingReport(campaign, now));
     campaign.lastSortingReportAt = now;
+  }
+}
+
+// A late pickup command can arrive after all supplies have finished sorting.
+for (const campaign of Object.values(campaigns)) {
+  if (!campaign.fulfillmentAt) continue;
+  campaign.fulfillmentScanNotices ||= {};
+  const acceptedAfterFf = campaign.supplies.filter((item) => item.scanAt >= campaign.fulfillmentAt
+    && !campaign.fulfillmentScanNotices[item.id]);
+  if (acceptedAfterFf.length) {
+    const lines = acceptedAfterFf.map((item) => {
+      campaign.fulfillmentScanNotices[item.id] = item.scanAt;
+      return `✅ №${item.id.slice(-4)} · ${item.warehouse} · скан СЦ ${formatTime(item.scanAt)} · от ФФ до СЦ ${formatElapsed(item.scanAt - campaign.fulfillmentAt)}`;
+    });
+    notifications.push(`⏱ ФФ забрал · поставки ${formatDay(campaign.day)}\n${lines.join("\n")}`);
   }
 }
 
