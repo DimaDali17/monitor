@@ -15,7 +15,8 @@ import { repaintPlan, setPlanUnit, setPlanBase, setPlanPer, setSeasMode, setPlan
 import { loadWB, loadWbSellerPrices, refreshWBOrders } from "./api/wb.js";
 import { loadReturns, RETURNS } from "./api/returns.js";
 import { repaintReturns } from "./render/returns.js";
-import { loadOZ } from "./api/ozon.js";
+import { loadOZ, loadOzonBuyerPrices } from "./api/ozon.js";
+import { repaintOzonBuyerPrices } from "./render/orders.js";
 import { renderCabinet, repaintStocks, repaintDeficit, repaintFbsStocks } from "./render/cabinet.js";
 import { renderConso, logConso } from "./render/conso.js";
 import { multiSizeArts, allSizesOpen } from "./render/deficit.js";
@@ -69,6 +70,8 @@ async function reload(n, force = false) {
     if (curTab === 4) renderConso();
     else renderCabinet(n);
 
+    if (n === 3 && curTab === 3) updateOzonBuyerPrices(force);
+
     /* Возвраты к выдаче — отдельным лёгким запросом, не задерживая кабинет */
     /* План / факт — большая таблица, грузим фоном и дорисовываем блок */
     if (n === 1 || n === 2) loadPlan().then(() => { if (curTab === 1) repaintPlan(1); });
@@ -95,6 +98,16 @@ async function reloadForConso(n) {
   renderConso();
 }
 
+function updateOzonBuyerPrices(force = false) {
+  const data = D[3];
+  if (!data || (!force && data.ozBuyerPrices)) return;
+  loadOzonBuyerPrices(data, { force }).then((prices) => {
+    if (D[3] !== data || prices === null) return;
+    data.ozBuyerPrices = prices;
+    repaintOzonBuyerPrices();
+  }).catch(() => console.warn("Ozon: цена покупателя недоступна"));
+}
+
 /* ══ Вкладки ══ */
 function go(n) {
   curTab = n;
@@ -106,8 +119,10 @@ function go(n) {
   /* Сами не грузим: WB считает лимит по ключу, и лишний поход за
      кабинетом, который никто не открывал, — это чужой бан. */
   if (loadingCabs.has(n)) return;
-  if (D[n]) renderCabinet(n);
-  else document.getElementById("v" + n).innerHTML =
+  if (D[n]) {
+    renderCabinet(n);
+    if (n === 3) updateOzonBuyerPrices();
+  } else document.getElementById("v" + n).innerHTML =
     `<div class="lm">Кабинет «${cabName(n)}» ещё не загружен
        <div style="margin-top:14px">
          <button class="loadbtn" onclick="App.reload(${n})">↓ Загрузить данные</button>
