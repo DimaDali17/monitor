@@ -1,6 +1,6 @@
-import { EXP, CM, FA, OFM } from "../state.js";
+import { D, EXP, CM, FA, OFM } from "../state.js";
 import { LIM } from "../config.js";
-import { fmt, esc, q, wbPrice, ozRev, sitePrice, iso } from "../utils.js";
+import { fmt, esc, q, wbPrice, sitePrice, iso } from "../utils.js";
 
 /* Модель продажи WB по полю warehouseType из Statistics API.
    "Склад WB" → FBW (товар на складе WB), иначе "Склад продавца" → FBS.
@@ -13,6 +13,18 @@ function wbModel(wtype) {
   if (s.includes("продавц") || s.includes("маркетплейс") || s.includes("fbs"))
     return { tag: "FBS", bg: "#c26a2b", fg: "#fff" };
   return wtype ? { tag: esc(wtype), bg: "#8a8577", fg: "#fff" } : null;
+}
+
+const buyerPriceText = (article, prices) => {
+  const value = prices && Object.hasOwn(prices, article) ? prices[article] : null;
+  return value == null ? "—" : value.toLocaleString("ru-RU", { maximumFractionDigits: 2 }) + " ₽";
+};
+
+export function repaintOzonBuyerPrices() {
+  const prices = D[3]?.ozBuyerPrices;
+  for (const el of document.querySelectorAll("#v3 [data-oz-buyer-article]")) {
+    el.textContent = buyerPriceText(el.dataset.ozBuyerArticle, prices);
+  }
 }
 
 export function ordersHTML(n, vm, type) {
@@ -43,7 +55,7 @@ export function ordersHTML(n, vm, type) {
   const rows = shown.map((o) => {
     const t = timeOf(o) ? new Date(timeOf(o)).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" }) : "—";
     const dt = timeOf(o) ? new Date(timeOf(o)).toLocaleDateString("ru", { day: "2-digit", month: "2-digit" }) : "—";
-    let art, sz, name, qty, price, wh, model;
+    let art, sz, name, qty, price, wh, model, ozArticles;
 
     if (type === "wb") {
       art = o.supplierArticle || "—";
@@ -63,7 +75,7 @@ export function ordersHTML(n, vm, type) {
       }).join(", ");
       name = items.map((p) => p.name || "").join(", ");
       qty = items.reduce((s, p) => s + (p.quantity || 1), 0);
-      price = ozRev(o);
+      ozArticles = [...new Set(items.map((p) => p.offer_id || ""))];
       wh = o.analytics_data?.warehouse_name || "—";
       model = null;
     }
@@ -79,7 +91,7 @@ export function ordersHTML(n, vm, type) {
       ? `<span style="display:inline-block;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:600;margin-right:6px;background:${model.bg};color:${model.fg}" data-tip="Модель продажи (warehouseType)">${model.tag}</span>`
       : "";
 
-    const p = sitePrice(price);
+    const p = type === "wb" ? sitePrice(price) : null;
     return `<tr>
       <td><span class="tp">${dt}</span></td>
       <td><span class="tp">${t}</span></td>
@@ -87,7 +99,8 @@ export function ordersHTML(n, vm, type) {
       <td>${esc(sz)}</td>
       <td>${esc(name)}</td>
       <td>${qty}</td>
-      <td><span class="pr">${p ? fmt(p) : "—"}</span></td>
+      <td>${type === "wb" ? `<span class="pr">${p ? fmt(p) : "—"}</span>`
+        : (ozArticles || []).map((article) => `<div>${ozArticles.length > 1 ? esc(article) + ": " : ""}<span class="pr" data-oz-buyer-article="${esc(article)}">${buyerPriceText(article, D[n]?.ozBuyerPrices)}</span></div>`).join("") || "—"}</td>
       <td style="font-size:11px;color:var(--ink3)">${badge}${esc(wh)}</td>
     </tr>`;
   }).join("");
@@ -112,7 +125,7 @@ export function ordersHTML(n, vm, type) {
     <div class="tw"><table>
       <thead><tr>
         <th>Дата</th><th>Время</th><th>Артикул</th><th>Размер</th><th>Товар</th><th>Кол-во</th>
-        <th data-tip="Финиш-прайс — цена на витрине">Цена на сайте</th>
+        ${type === "wb" ? '<th data-tip="Финиш-прайс — цена на витрине">Цена на сайте</th>' : '<th data-tip="Средняя цена за штуку по артикулу за 7 полных дней по МСК, без отменённых заказов. При неполных данных — прочерк">Оплачено покупателем</th>'}
         <th>Склад</th>
       </tr></thead>
       <tbody>${rows || '<tr><td colspan="8" class="em">Нет заказов</td></tr>'}${more}</tbody>
