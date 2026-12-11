@@ -61,6 +61,37 @@ function recordSortingProgress(item, orderIds, statusById) {
   item.sortedCount = item.sortingPassedOrderIds.length;
   return item.sortedCount;
 }
+function sortingReportRow(item) {
+  const name = `<b>№${esc(item.id.slice(-4))} · ${esc(item.warehouse)}</b>`;
+  const total = item.orderIds?.length || 0;
+  if (item.reshipmentAt) {
+    const count = item.reshipmentOrderIds?.length ?? 0;
+    return `🔴 ${name} · повторно отгрузить: ${count}` +
+      (total && Number.isFinite(item.sortedCount) ? ` · отсортировано ${item.sortedCount} из ${total}` : "");
+  }
+  if (item.sortComplete) return `🟢 ${name} · полностью отсортировано${total ? ` (${total} из ${total})` : ""}`;
+  if (total && Number.isFinite(item.sortedCount)) {
+    return `🟡 ${name} · отсортировано ${item.sortedCount} из ${total}`;
+  }
+  return `🟡 ${name} · WB пока не подтверждает прогресс сортировки`;
+}
+
+function sortingReport(campaign, checkedAt) {
+  const supplies = campaign.supplies;
+  const complete = supplies.filter((item) => item.sortComplete && !item.reshipmentAt).length;
+  const heading = `<b>📦 Сортировка FBS · поставки ${formatDay(campaign.day)}</b>\n` +
+    `Проверка ${formatTime(checkedAt)} МСК · <b>полностью отсортировано ${complete} из ${supplies.length}</b>\n`;
+  const parts = [heading];
+  for (const item of supplies) {
+    const row = sortingReportRow(item);
+    const last = parts.length - 1;
+    const combined = parts[last] + "\n" + row;
+    if (combined.length <= 3900) parts[last] = combined;
+    else parts.push(heading + "\n" + row);
+  }
+  return parts.map((text) => ({ text, parseMode: "HTML" }));
+}
+
 const formatElapsed = (milliseconds) => {
   const totalMinutes = Math.max(0, Math.floor(milliseconds / MINUTE));
   const hours = Math.floor(totalMinutes / 60);
@@ -429,10 +460,12 @@ for (const campaign of activeCampaigns) {
     });
     campaign.firstScanNoticeAt = now;
   }
+  const sortingDue = Boolean(campaign.allScannedAt && now >= campaign.sortingStartedAt);
   for (const item of newReshipments) {
     const ids = await orderIdsForSupply(item);
     const statusById = await orderStatuses(ids);
     const sorted = recordSortingProgress(item, ids, statusById);
+    if (sortingDue) continue;
     const reshipmentCount = item.reshipmentOrderIds.length;
     notifications.push({
       text: `<b>📦 Приёмка FBS на СЦ</b>\n\n${supplyHeading(item, campaign.day)}\n🔴 Повторно отгрузить: ${reshipmentCount} · прошли сортировку: ${sorted} из ${ids.length}`,
@@ -472,18 +505,17 @@ for (const campaign of activeCampaigns) {
     await orderIdsForSupply(item);
   }
   const statusById = await orderStatuses(sortingSupplies.flatMap((x) => x.orderIds));
-  const newlySorted = [];
+  let newlySorted = false;
   for (const item of sortingSupplies) {
     const total = item.orderIds.length;
     const sorted = recordSortingProgress(item, item.orderIds, statusById);
     if (total > 0 && sorted === total) {
       item.sortComplete = true;
-      newlySorted.push(item);
+      newlySorted = true;
     }
   }
-  if (newlySorted.length) {
-    const rows = newlySorted.map((x) => `✅ №${x.id.slice(-4)} · ${x.warehouse} · все ${x.orderIds.length} заказов отсортированы`);
-    notifications.push(`Сортировка FBS · ${campaign.scanDay || formatDay(campaign.day)} · замечено ${formatTime(now)} МСК\n${rows.join("\n")}`);
+  if (!campaign.lastSortingReportAt || newlySorted || newReshipments.length) {
+    notifications.push(...sortingReport(campaign, now));
     campaign.lastSortingReportAt = now;
   }
 }
