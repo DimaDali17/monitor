@@ -187,10 +187,20 @@ thead th[data-sort][data-tip]{cursor:pointer}
 .daily-review{margin:0 0 14px}
 .daily-review-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:7px}
 .daily-review-note{font-size:11px;color:var(--ink2);margin:4px 0 8px}
-.daily-review-grid{min-width:690px}
-.daily-review-row{display:grid;grid-template-columns:minmax(150px,1.35fr) repeat(3,minmax(115px,1fr)) minmax(150px,1.25fr);align-items:center;gap:10px;padding:5px 8px;border-top:1px solid var(--border2);font-size:11px;font-variant-numeric:tabular-nums}
-.daily-review-row>span{min-width:0}
-.daily-review-row>span:nth-child(n+2):nth-child(-n+4){text-align:right}
+.daily-review-grid{min-width:980px}
+.daily-review-row{display:grid;grid-template-columns:minmax(155px,1.6fr) repeat(3,minmax(67px,.65fr)) repeat(2,minmax(77px,.8fr)) repeat(2,minmax(62px,.6fr)) repeat(2,minmax(56px,.55fr)) minmax(155px,1.15fr);align-items:center;gap:0;padding:0 10px;border-top:1px solid var(--border2);font-size:12px;font-variant-numeric:tabular-nums}
+.daily-review-row>span{min-width:0;padding:5px 8px;overflow-wrap:anywhere}
+.daily-review-row:not(.bands)>span:nth-child(n+2):nth-child(-n+10){text-align:right;white-space:nowrap}
+.daily-review-row:not(.bands)>span:is(:nth-child(2),:nth-child(5),:nth-child(7),:nth-child(9)){border-left:1px solid var(--border2)}
+.daily-review-row.bands{background:var(--bg3);color:var(--ink2);font-weight:600;text-align:center}
+.daily-review-row.bands .orders{grid-column:2/5}
+.daily-review-row.bands .spend{grid-column:5/7}
+.daily-review-row.bands .drr{grid-column:7/9}
+.daily-review-row.bands .stocks{grid-column:9/11}
+.daily-review-row.bands>span:not(:first-child){border-left:1px solid var(--border2)}
+.daily-review-other>summary>span:first-child .base{white-space:nowrap}
+.daily-review-other>details>summary>span:first-child{padding-left:16px}
+.daily-review-other .daily-review-row.article>span:first-child{padding-left:24px}
 .daily-review-row.header{color:var(--ink2);background:var(--bg3);font-weight:600}
 .daily-review-row.total{background:var(--bg3);font-weight:600}
 .daily-review-row.article>span:first-child{padding-left:12px}

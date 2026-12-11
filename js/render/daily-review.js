@@ -105,48 +105,73 @@ function rollup(name, articles) {
   return result;
 }
 
-function stockText(row) {
-  if (!row.knownArticle) return "<span>—</span>";
+function stockCells(row) {
+  if (!row.knownArticle) return "<span>—</span><span>—</span><span></span>";
   const sizes = [...row.sizes].sort((a, b) => b[1] - a[1]).slice(0, 2);
   const missing = sizes.filter(([size]) => !row.fbwSizes.get(size)).map(([size]) => size);
-  return `<span>FBW ${number(row.fbw)} · FBS ${number(row.fbs)}
-    ${missing.length ? `<br><span class="down">Нет на FBW: ${esc(missing.join(", "))}</span>` : ""}</span>`;
+  return `<span>${number(row.fbw)}</span><span>${number(row.fbs)}</span>
+    <span class="down">${missing.length ? `Нет на FBW: ${esc(missing.join(", "))}` : ""}</span>`;
 }
 
 function valueCells(row, adsReady, article = false) {
   const y = row.yesterday, b = row.baseline;
   const delta = countDelta(row);
+  const money = (x) => adsReady ? number(x) : "—";
   const ratio = (x) => {
     const revenues = article ? x.revenue : x.adRevenue;
-    return row.advertised && revenues > 0 ? number(100 * x.spend / revenues, 1) + "%" : "—";
+    return adsReady && row.advertised && revenues > 0 ? number(100 * x.spend / revenues, 1) + "%" : "—";
   };
-  return `<span><strong>${number(y.qty)}</strong> <span class="base">/ ${number(b.qty / BASE_DAYS, 1)}</span>
-      <span class="delta ${movement(delta)}"> · ${signed(delta)}</span></span>
-    <span>${adsReady ? `<strong>${number(y.spend)}</strong> <span class="base">/ ${number(b.spend / BASE_DAYS)}</span>` : "—"}</span>
-    <span>${adsReady ? `<strong>${ratio(y)}</strong> <span class="base">/ ${ratio(b)}</span>` : "—"}</span>`;
+  return `<span><strong>${number(y.qty)}</strong></span>
+    <span class="base">${number(b.qty / BASE_DAYS, 1)}</span>
+    <span class="delta ${movement(delta)}">${signed(delta)}</span>
+    <span><strong>${money(y.spend)}</strong></span>
+    <span class="base">${money(b.spend / BASE_DAYS)}</span>
+    <span><strong>${ratio(y)}</strong></span>
+    <span class="base">${ratio(b)}</span>`;
+}
+
+function isPriority(row) {
+  const subject = row.subject.trim().toLowerCase();
+  const group = row.group.trim().toLowerCase().replaceAll("_", " ");
+  return /^(?:термо\s*)?(?:носки|шорты|майки)$/.test(subject) ||
+    /^(?:шорты|муж шорты|майки ef|майки ess)$/.test(group);
 }
 
 export function dailyReviewHTML(vm) {
   const data = reviewData(vm);
   const { ads, adsReady, articles } = data;
   const total = rollup("Всего", articles);
-  const grouped = new Map();
-  if (level !== "article") for (const article of articles) {
-    const name = article[level];
-    if (!grouped.has(name)) grouped.set(name, []);
-    grouped.get(name).push(article);
-  }
-  const groups = [...grouped].map(([name, members]) => ({ ...rollup(name, members), members })).sort(sorted);
+  const priority = articles.filter(isPriority);
+  const other = articles.filter((article) => !isPriority(article));
+  const noStock = "<span></span><span></span><span></span>";
   const renderArticle = (row) => `<div class="daily-review-row article">
     <span>${row.knownArticle ? `<button type="button" class="daily-review-article" title="Применить фильтр по артикулу" data-article="${esc(row.name)}" onclick="App.addFA(1,this.dataset.article)">${esc(row.name)}</button>` : esc(row.name)}</span>
-    ${valueCells(row, adsReady, true)}${stockText(row)}</div>`;
-  const rows = level === "article" ? articles.map(renderArticle).join("") : groups.map((row, i) => {
-    const unavailable = row.members.filter((x) => x.baseline.qty > 0 && x.fbw === 0).length;
-    return `<details${i === 0 && countDelta(row) < 0 ? " open" : ""}>
-      <summary class="daily-review-row"><span><strong>${esc(row.name)}</strong></span>
-        ${valueCells(row, adsReady)}<span>${unavailable ? `Без FBW: ${unavailable} арт.` : "—"}</span></summary>
-      ${row.members.map(renderArticle).join("")}</details>`;
-  }).join("");
+    ${valueCells(row, adsReady, true)}${stockCells(row)}</div>`;
+
+  const renderRows = (items, openFirst = false) => {
+    if (level === "article") return items.map(renderArticle).join("");
+    const grouped = new Map();
+    for (const article of items) {
+      const name = article[level];
+      if (!grouped.has(name)) grouped.set(name, []);
+      grouped.get(name).push(article);
+    }
+    const groups = [...grouped].map(([name, members]) => ({ ...rollup(name, members), members })).sort(sorted);
+    return groups.map((row, i) => {
+      const unavailable = row.members.filter((x) => x.knownArticle && x.baseline.qty > 0 && x.fbw === 0).length;
+      return `<details${openFirst && i === 0 && countDelta(row) < 0 ? " open" : ""}>
+        <summary class="daily-review-row"><span><strong>${esc(row.name)}</strong></span>
+          ${valueCells(row, adsReady)}<span></span><span></span><span>${unavailable ? `Без FBW: ${unavailable} арт.` : ""}</span></summary>
+        ${row.members.map(renderArticle).join("")}</details>`;
+    }).join("");
+  };
+
+  const rows = renderRows(priority, true);
+  const otherRows = other.length ? `<details class="daily-review-other">
+    <summary class="daily-review-row"><span><strong>Остальные товары</strong> <span class="base">${number(other.length)} арт.</span></span>
+      ${valueCells(rollup("Остальные товары", other), adsReady)}${noStock}</summary>
+    ${renderRows(other)}</details>` : "";
+
   const date = (day) => day.slice(8, 10) + "." + day.slice(5, 7);
   const adStatus = !ads ? " · Реклама загружается"
     : ads.error ? " · Реклама недоступна: " + esc(ads.error)
@@ -157,9 +182,11 @@ export function dailyReviewHTML(vm) {
       <span class="ctog">${Object.entries(LEVELS).map(([k, label]) => `<button type="button" class="${level === k ? "on" : ""}" aria-pressed="${level === k}" onclick="App.setDailyReviewLevel('${k}')">${label}</button>`).join("")}</span></div>
     <div class="daily-review-note">Вчера / база ${date(data.start)}–${date(data.end)} · заказы и расход в среднем за день · ДРР по суммам периода${adStatus}</div>
     <div class="sw"><div class="daily-review-grid">
-      <div class="daily-review-row header"><span>${LEVELS[level]}</span><span>Заказы, шт. · Δ</span><span>Расход, ₽</span><span>ДРР</span><span>Остатки сейчас</span></div>
-      <div class="daily-review-row total"><span>Всего</span>${valueCells(total, adsReady)}<span></span></div>
-      ${rows || '<div class="em">За выбранный период данных нет</div>'}</div></div>
+      <div class="daily-review-row bands"><span></span><span class="orders">Заказы, шт.</span><span class="spend">Расход, ₽</span><span class="drr">ДРР</span><span class="stocks">Остатки сейчас, шт.</span></div>
+      <div class="daily-review-row header"><span>${LEVELS[level]}</span><span>Вчера</span><span>Среднее</span><span>Разница</span>
+        <span>Вчера</span><span>Среднее</span><span>Вчера</span><span>База</span><span>FBW</span><span>FBS</span><span>Примечание</span></div>
+      <div class="daily-review-row total"><span>Всего</span>${valueCells(total, adsReady)}${noStock}</div>
+      ${rows}${otherRows}${articles.length ? "" : '<div class="em">За выбранный период данных нет</div>'}</div></div>
     <div class="daily-review-note">ДРР по группе — расход к сумме всех заказов группы. В остатках выделены отсутствующие на FBW размеры из двух самых заказываемых за период.</div></section>`;
 }
 
