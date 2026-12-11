@@ -71,11 +71,9 @@ const parsedTime = (value) => {
   const time = value ? Date.parse(value) : NaN;
   return Number.isFinite(time) ? time : null;
 };
-const createdInWindow = (supply, day) => {
+const createdOnDay = (supply, day) => {
   const createdAt = parsedTime(supply.createdAt);
-  if (!createdAt || mskParts(createdAt).day !== day) return false;
-  const local = mskParts(createdAt);
-  return local.hour >= 11 && supply.id != null;
+  return supply.id != null && createdAt !== null && mskParts(createdAt).day === day;
 };
 const reportWarehouse = (value) => {
   const text = String(value || "").toLocaleLowerCase("ru-RU");
@@ -195,10 +193,9 @@ async function orderStatuses(orderIds) {
   return statusById;
 }
 
-// Create one daily watch-list at/after 10:00 MSK for supplies created yesterday after 11:00.
-if ((todayParts.hour >= 10 || forceReport) && !campaigns[yesterday]) {
-  const selected = supplies.filter((s) => createdInWindow(s, yesterday));
-  campaigns[yesterday] = {
+// At 10:00 MSK, start the watch-list for the full previous calendar day.
+if (todayParts.hour >= 10 || forceReport) {
+  const campaign = campaigns[yesterday] ||= {
     day: yesterday,
     createdAt: now,
     firstScanAt: null,
@@ -207,19 +204,29 @@ if ((todayParts.hour >= 10 || forceReport) && !campaigns[yesterday]) {
     allScannedAt: null,
     sortingStartedAt: null,
     lastSortingReportAt: null,
-    supplies: selected.map((s) => ({
-      id: String(s.id),
-      warehouse: warehouseForSupply(s),
-      scanAt: parsedTime(s.scanDt),
+    supplies: [],
+  };
+  const existing = new Set(campaign.supplies.map((item) => item.id));
+  let added = 0;
+  for (const supply of suppliesById.values()) {
+    if (!createdOnDay(supply, yesterday) || existing.has(String(supply.id))) continue;
+    campaign.supplies.push({
+      id: String(supply.id),
+      warehouse: warehouseForSupply(supply),
+      scanAt: parsedTime(supply.scanDt),
       firstSeenAt: null,
       reshipmentAt: null,
       reshipmentOrderIds: [],
       orderIds: null,
       sortedCount: null,
       sortComplete: false,
-    })),
-  };
-  console.log(`Список поставок ${formatDay(yesterday)} создан: ${selected.length}`);
+    });
+    added++;
+  }
+  if (added) {
+    if (campaign.firstScanNoticeAt || campaign.allScannedNoticeAt) campaign.rosterNoticePending = true;
+    console.log(`Список поставок ${formatDay(yesterday)}: ${campaign.supplies.length}, добавлено ${added}`);
+  }
 }
 
 // Poll Telegram once per workflow run. “ФФ забрал” starts the clock for
@@ -302,7 +309,7 @@ function scReportRow(item, day, orderCount) {
 
 const activeCampaigns = Object.values(campaigns).filter((c) =>
   Array.isArray(c.supplies) && (c.day !== yesterday || todayParts.hour >= 11 || forceReport)
-    && c.supplies.some((s) => (!s.sortComplete && !s.reshipmentAt) || needsScanTime(c, s)));
+    && (c.rosterNoticePending || c.supplies.some((s) => (!s.sortComplete && !s.reshipmentAt) || needsScanTime(c, s))));
 const trackedSupplyIds = new Set(activeCampaigns.flatMap((c) => c.supplies.map((s) => s.id)));
 const reshipments = activeCampaigns.length
   ? ((await wb("GET", "/api/v3/supplies/orders/reshipment"))?.orders || [])
@@ -383,6 +390,27 @@ for (const campaign of activeCampaigns) {
   const allArrived = campaignSupplies.length > 0 && arrived.length === campaignSupplies.length;
   const checkpointDue = campaign.firstScanNoticeAt && !campaign.checkpoint30At
     && now >= campaign.firstScanNoticeAt + 30 * MINUTE;
+  const arrivalSummary = `На СЦ: ${arrived.length} из ${campaignSupplies.length}`;
+  if (campaign.rosterNoticePending) {
+    const rows = [];
+    for (const item of campaignSupplies) {
+      const ids = hasReachedSc(item) ? await orderIdsForSupply(item) : item.orderIds;
+      rows.push(scReportRow(item, campaign.day, ids?.length));
+    }
+    const summary = allArrived ? "✅ " + arrivalSummary : "🟡 " + arrivalSummary;
+    notifications.push({
+      text: `<b>📦 Уточнение по отгрузке на СЦ · поставки ${formatDay(campaign.day)}</b>\n\n${rows.join("\n\n")}\n\n${summary}`,
+      parseMode: "HTML",
+    });
+    campaign.rosterNoticePending = false;
+    if (checkpointDue) campaign.checkpoint30At = now;
+    if (allArrived) campaign.allScannedNoticeAt ||= now;
+    else if (campaign.allScannedAt) {
+      campaign.allScannedAt = null;
+      campaign.allScannedNoticeAt = null;
+      campaign.sortingStartedAt = null;
+    }
+  }
   if (arrived.length && !campaign.firstScanNoticeAt) {
     campaign.firstScanAt = now;
     campaign.scanDay = formatDay(campaign.day);
@@ -392,7 +420,7 @@ for (const campaign of activeCampaigns) {
       lines.push(scReportRow(item, campaign.day, ids?.length));
     }
     if (allArrived) {
-      lines.push("✅ Все поставки отгружены на СЦ");
+      lines.push("✅ Все поставки отгружены на СЦ · " + arrivalSummary);
       campaign.allScannedNoticeAt = now;
     }
     notifications.push({
@@ -412,7 +440,7 @@ for (const campaign of activeCampaigns) {
     });
   }
 
-  if (checkpointDue) {
+  if (checkpointDue && !campaign.checkpoint30At) {
     campaign.checkpoint30At = now;
     if (!allArrived || !campaign.allScannedNoticeAt) {
       const lines = [];
@@ -420,7 +448,7 @@ for (const campaign of activeCampaigns) {
         const ids = await orderIdsForSupply(item);
         lines.push(scReportRow(item, campaign.day, ids.length));
       }
-      const summary = allArrived ? "✅ Все поставки отгружены на СЦ" : `Отгружено на СЦ: ${arrived.length} из ${campaignSupplies.length}`;
+      const summary = allArrived ? "✅ Все поставки отгружены на СЦ · " + arrivalSummary : arrivalSummary;
       notifications.push({
         text: `<b>📦 Отгрузка на СЦ · поставки ${formatDay(campaign.day)}</b>\nКонтроль через 30 минут\n\n${lines.join("\n\n")}\n\n${summary}`,
         parseMode: "HTML",
@@ -433,7 +461,7 @@ for (const campaign of activeCampaigns) {
     campaign.allScannedAt = now;
     campaign.sortingStartedAt = now + 3 * HOUR;
     if (!campaign.allScannedNoticeAt) {
-      notifications.push(`Отгрузка на СЦ · ${campaign.scanDay || formatDay(campaign.day)}\n✅ Все поставки отгружены на СЦ`);
+      notifications.push(`Отгрузка на СЦ · поставки ${formatDay(campaign.day)}\n✅ Все поставки отгружены на СЦ · ${arrivalSummary}`);
       campaign.allScannedNoticeAt = now;
     }
   }
