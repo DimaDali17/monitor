@@ -1,5 +1,5 @@
 import { VERSION } from "./config.js";
-import { setChartWx } from "./render/chart.js";
+import { repaintOzonChart, setChartWx } from "./render/chart.js";
 import {
   D, VM, EXP, EXS, EXFS, EXD, EXA, DRW, DP, OA, OAD, OAF, OAC, SS, DS, FSS, FA, FP,
   CM, CV, CP, GB, DV, CD, FG, OFM, CONSO, cabName, STF, STO,
@@ -100,11 +100,16 @@ async function reloadForConso(n) {
 
 function updateOzonBuyerPrices(force = false) {
   const data = D[3];
-  if (!data || (!force && data.ozBuyerPrices)) return;
-  loadOzonBuyerPrices(data, { force }).then((prices) => {
-    if (D[3] !== data || prices === null) return;
-    data.ozBuyerPrices = prices;
+  const mode = CM[3];
+  const days = mode === "twoMonths" ? 61 : mode === "month" ? 31 : 8;
+  if (!data || (!force && data.ozBuyerPriceDays >= days)) return;
+  loadOzonBuyerPrices(data, { force, days }).then((result) => {
+    if (D[3] !== data || result === null || (!force && data.ozBuyerPriceDays > days)) return;
+    data.ozBuyerPrices = result.averages;
+    data.ozPaidByPosting = result.byPosting;
+    data.ozBuyerPriceDays = days;
     repaintOzonBuyerPrices();
+    repaintOzonChart();
   }).catch(() => console.warn("Ozon: цена покупателя недоступна"));
 }
 
@@ -197,7 +202,7 @@ const App = {
   },
 
   /* график */
-  setChartMode(n, m) { CM[n] = m; renderCabinet(n); },
+  setChartMode(n, m) { CM[n] = m; renderCabinet(n); if (n === 3) updateOzonBuyerPrices(); },
   setChartVal(n, v) { CV[n] = v; renderCabinet(n); },
   togChartPrice(n) { CP[n] = !CP[n]; renderCabinet(n); },
   setChartWx(n, mode) { setChartWx(mode); renderCabinet(n); },
