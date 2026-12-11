@@ -42,7 +42,7 @@ const dShort = (iso) => `${+iso.slice(8, 10)}.${iso.slice(5, 7)}`;
 const drrTone = (v) => (v == null ? "var(--ink3)" : v <= ADS_DRR_TARGET ? "var(--green)" : v <= ADS_DRR_TARGET * 1.5 ? "var(--amber)" : "var(--red)");
 
 /* Фильтры кабинета: артикул / предмет / группа («Кратко») */
-function filterFor(n) {
+export function filterFor(n) {
   const arts = FA[n].map((x) => String(x).trim().toLowerCase());
   const subs = FP[n].map((x) => String(x).trim().toLowerCase());
   const grps = FG[n].map((x) => String(x).trim().toLowerCase());
@@ -54,6 +54,18 @@ function filterFor(n) {
     if (grps.length && !grps.includes(String((nm && nm.kratko) || "").trim().toLowerCase())) return false;
     return true;
   };
+}
+
+export function adsProductIndex(n, d) {
+  /* nmId → артикул / предмет: из заказов, остатков и карточек кабинета */
+  const art = {}, subj = {};
+  for (const o of [...(d.allOrders || []), ...(d.stocks || [])]) {
+    if (!o.nmId) continue;
+    art[o.nmId] ||= o.supplierArticle;
+    subj[o.nmId] ||= o.subject || o.category;
+  }
+  for (const nm of cardsNmList(n)) { const c = cardByNm(n, nm); if (c) { art[nm] ||= c.supplierArticle; subj[nm] ||= c.subject; } }
+  return { art, subj };
 }
 
 export function adsHTML(n) {
@@ -68,19 +80,12 @@ export function adsHTML(n) {
   const to = A.to, from = addDays(to, -(+PER - 1));
   const ok = filterFor(n);
 
-  /* nmId → артикул / предмет: из заказов, остатков и карточек кабинета */
-  const d = D[n] || {};
-  const art = {}, subj = {};
-  for (const o of [...(d.allOrders || []), ...(d.stocks || [])]) {
-    if (!o.nmId) continue;
-    art[o.nmId] ||= o.supplierArticle;
-    subj[o.nmId] ||= o.subject || o.category;
-  }
-  for (const nm of cardsNmList(n)) { const c = cardByNm(n, nm); if (c) { art[nm] ||= c.supplierArticle; subj[nm] ||= c.subject; } }
+  const { art, subj } = adsProductIndex(n, D[n] || {});
 
   /* Объединяем по «Кратко» (номенклатура): реклама одного артикула продаёт и остальные
      артикулы группы — считаем группу целиком. Нет «Кратко» — артикул сам по себе. */
   const glue = (nm) => { const a = art[nm] || ""; const g = artGroup(a); return (g && g.kratko) || a || "nm" + nm; };
+  const d = D[n] || {};
   const members = {};
   for (const nm of new Set([...cardsNmList(n), ...Object.keys(art), ...Object.keys(A.nm)])) (members[glue(nm)] ||= new Set()).add(String(nm));
 

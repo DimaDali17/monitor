@@ -12,6 +12,7 @@ import { issuesHTML } from "./issues.js";
 import { returnsHTML } from "./returns.js";
 import { planHTML, seasonHTML } from "./plan.js";
 import { adsHTML } from "./ads.js";
+import { dailyReviewHTML } from "./daily-review.js";
 import { profitabilityHTML } from "./profitability.js";
 import { setRawScope } from "../api/sheets.js";
 
@@ -46,6 +47,7 @@ export function renderCabinet(n) {
        ${n === 1 ? `<div class="top3c" style="flex:1.3 1 420px;min-width:390px">${planHTML(n)}</div>` : ""}
        <div class="top3c" style="flex:${n === 1 ? "1 1 320px" : "1.6 1 360px"};min-width:300px">${structureHTML(n)}</div>
      </div>` +
+    (n === 1 ? dailyReviewHTML(vm) : "") +
     metricsHTML(n, vm, type) +
     chartHTML(n, vm, type) +
     ordersHTML(n, vm, type) +

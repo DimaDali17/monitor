@@ -183,3 +183,23 @@ thead th[data-sort][data-tip]{cursor:pointer}
   .sc{padding:20px}
   #tip-box{width:220px}
 }
+
+.daily-review{margin:0 0 14px}
+.daily-review-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:7px}
+.daily-review-note{font-size:11px;color:var(--ink2);margin:4px 0 8px}
+.daily-review-grid{min-width:690px}
+.daily-review-row{display:grid;grid-template-columns:minmax(150px,1.35fr) repeat(3,minmax(115px,1fr)) minmax(150px,1.25fr);align-items:center;gap:10px;padding:5px 8px;border-top:1px solid var(--border2);font-size:11px;font-variant-numeric:tabular-nums}
+.daily-review-row>span{min-width:0}
+.daily-review-row>span:nth-child(n+2):nth-child(-n+4){text-align:right}
+.daily-review-row.header{color:var(--ink2);background:var(--bg3);font-weight:600}
+.daily-review-row.total{background:var(--bg3);font-weight:600}
+.daily-review-row.article>span:first-child{padding-left:12px}
+.daily-review-row .base{color:var(--ink2);font-weight:400}
+.daily-review-row .delta{white-space:nowrap}
+.daily-review-row .down{color:var(--red)}
+.daily-review-row .up{color:var(--green)}
+.daily-review summary{cursor:pointer;list-style:none;background:var(--bg3)}
+.daily-review summary::-webkit-details-marker{display:none}
+.daily-review summary>span:first-child::before{content:"▸ ";color:var(--ink2)}
+.daily-review details[open]>summary>span:first-child::before{content:"▾ "}
+.daily-review .daily-review-article{padding:0;border:0;background:none;color:var(--blue);font:inherit;text-align:left;overflow-wrap:anywhere;cursor:pointer}
