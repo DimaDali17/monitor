@@ -3,6 +3,7 @@ import { D } from "../state.js";
 import { authHeader, expired, isWorkerAuthFailure } from "./auth.js";
 import { td, yd, wd, daysAgo } from "../utils.js";
 import { cacheGet, cacheSet } from "./cache.js";
+import { buyerPriceForProduct, buyerPriceWindow, weightedBuyerPrices, isCanceledPosting } from "./ozon-buyer-prices.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let lastAt = 0;
@@ -55,6 +56,105 @@ export function loadOZ({ force = false } = {}) {
   return inflight;
 }
 
+async function fetchPostings(path, since, to, fields) {
+  const out = [];
+  let cursor = "";
+  const seen = new Set();
+  for (let p = 0; p < 400; p++) {              /* до 40 000 отправлений за период */
+    const d = await ozPost(`${OZ_BASE}${path}`, {
+      cursor,
+      filter: { since, to },
+      limit: 100,
+      sort_dir: "DESC",
+      with: fields,
+    });
+    const arr = d.postings || d.result?.postings || (Array.isArray(d.result) ? d.result : []);
+    out.push(...arr);
+    const hasNext = d.has_next ?? d.result?.has_next;
+    const next = d.cursor ?? d.result?.cursor ?? "";
+    if (!hasNext || !next || !arr.length || seen.has(next)) break;
+    seen.add(next);
+    cursor = next;
+  }
+  return out;
+}
+
+let buyerPricesInflight;
+
+export function loadOzonBuyerPrices(data, { force = false } = {}) {
+  if (buyerPricesInflight?.data === data) return buyerPricesInflight.promise;
+  const request = { data };
+  request.promise = fetchOzonBuyerPrices(data, force).finally(() => {
+    if (buyerPricesInflight === request) buyerPricesInflight = null;
+  });
+  buyerPricesInflight = request;
+  return request.promise;
+}
+
+async function fetchOzonBuyerPrices(data, force) {
+  const { since, to } = buyerPriceWindow();
+  const key = "oz:buyer-price:" + since;
+  const start = Date.parse(since), end = Date.parse(to);
+  return cached(key, force, async () => {
+    const offerBySku = new Map((data.allOrders || []).flatMap((o) => (o.products || [])
+      .filter((p) => p.sku != null && p.offer_id)
+      .map((p) => [String(p.sku), p.offer_id])));
+    const results = [];
+    let complete = true;
+    for (const [list, get] of [
+      ["/v3/posting/fbo/list", "/v2/posting/fbo/get"],
+      ["/v4/posting/fbs/list", "/v3/posting/fbs/get"],
+    ]) {
+      let postings;
+      try {
+        postings = await fetchPostings(list, since, to, { financial_data: true });
+      } catch {
+        console.warn("Ozon: цены покупателя — не загрузился " + list);
+        complete = false;
+        continue;
+      }
+      const seen = new Set();
+      for (const order of postings) {
+        if (isCanceledPosting(order) || !(order.products || []).length) continue;
+        const placedAt = Date.parse(order.order_date || order.created_at || order.in_process_at);
+        if (!Number.isFinite(placedAt) || placedAt < start || placedAt > end) continue;
+        if (order.posting_number) {
+          if (seen.has(order.posting_number)) continue;
+          seen.add(order.posting_number);
+        }
+        let details = null;
+        if (order.posting_number && order.products.some((p) => buyerPriceForProduct(p, order.financial_data) == null)) {
+          try {
+            const response = await ozPost(OZ_BASE + get, {
+              posting_number: order.posting_number,
+              with: { financial_data: true },
+            });
+            details = response.result || response;
+          } catch (error) {
+            if (/^(Ozon (401|403|429)|Сессия истекла)/.test(error.message)) {
+              console.warn("Ozon: запросы деталей цен покупателя остановлены");
+              return null;
+            }
+          }
+        }
+        if (details && isCanceledPosting(details)) continue;
+        for (const p of order.products) {
+          const detailProduct = details?.products?.find((item) => String(item.sku) === String(p.sku));
+          results.push({
+            article: p.offer_id || offerBySku.get(String(p.sku)),
+            quantity: p.quantity,
+            price: buyerPriceForProduct(p, order.financial_data)
+              ?? (details && buyerPriceForProduct(detailProduct || p, details.financial_data)),
+          });
+        }
+      }
+    }
+    const prices = weightedBuyerPrices(results);
+    console.info("Ozon: цена покупателя доступна по " + Object.keys(prices).length + " артикулам");
+    return complete ? prices : null;
+  }, (prices) => prices !== null && Object.keys(prices).length > 0);
+}
+
 async function fetchOzon(force) {
   const t = td(), y = yd(), w = wd(), from = daysAgo(ORDERS_DAYS);
 
@@ -63,31 +163,10 @@ async function fetchOzon(force) {
      дальше — по cursor, пока has_next; postings лежат в корне ответа (не в result);
      price приходит объектом { amount, currency }. Приводим к прежнему виду ниже (normPosting). */
   const since = from + "T00:00:00.000Z", to = t + "T23:59:59.999Z";
-  const fetchPostings = async (path) => {
-    const out = [];
-    let cursor = "";
-    const seen = new Set();
-    for (let p = 0; p < 400; p++) {              /* до 40 000 отправлений за период */
-      const d = await ozPost(`${OZ_BASE}${path}`, {
-        cursor,
-        filter: { since, to },
-        limit: 100,
-        sort_dir: "DESC",
-        with: { analytics_data: true },
-      });
-      const arr = d.postings || d.result?.postings || (Array.isArray(d.result) ? d.result : []);
-      out.push(...arr);
-      const hasNext = d.has_next ?? d.result?.has_next;
-      const next = d.cursor ?? d.result?.cursor ?? "";
-      if (!hasNext || !next || !arr.length || seen.has(next)) break;
-      seen.add(next);
-      cursor = next;
-    }
-    return out;
-  };
+
 
   /* FBO-заказы — без них кабинет не имеет смысла, поэтому ошибка здесь роняет загрузку */
-  const postingsFbo = await cached("oz:orders_v3", force, () => fetchPostings("/v3/posting/fbo/list"));
+  const postingsFbo = await cached("oz:orders_v3", force, () => fetchPostings("/v3/posting/fbo/list", since, to, { analytics_data: true }));
 
   /* FBS-заказы (свой склад). try/catch: сбой FBS не рушит FBO. */
   const issues = [];   /* что не загрузилось — для плашки */
@@ -95,7 +174,7 @@ async function fetchOzon(force) {
   const postingsFbs = await cached("oz:orders_fbs_v4", force, async () => {
     fbsOrdErr = null;
     try {
-      return (await fetchPostings("/v4/posting/fbs/list")).map((o) => ({ ...o, _fbs: true }));
+      return (await fetchPostings("/v4/posting/fbs/list", since, to, { analytics_data: true })).map((o) => ({ ...o, _fbs: true }));
     } catch (e) {
       console.warn("Ozon FBS-заказы недоступны:", e.message);
       fbsOrdErr = e.message;
