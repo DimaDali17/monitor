@@ -81,25 +81,29 @@ async function fetchPostings(path, since, to, fields) {
 
 let buyerPricesInflight;
 
-export function loadOzonBuyerPrices(data, { force = false } = {}) {
-  if (buyerPricesInflight?.data === data) return buyerPricesInflight.promise;
-  const request = { data };
-  request.promise = fetchOzonBuyerPrices(data, force).finally(() => {
+export function loadOzonBuyerPrices(data, { force = false, days = 8 } = {}) {
+  if (buyerPricesInflight?.data === data && buyerPricesInflight.days >= days) return buyerPricesInflight.promise;
+  const request = { data, days };
+  const pending = buyerPricesInflight?.promise.catch(() => {});
+  request.promise = Promise.resolve(pending).then(() => fetchOzonBuyerPrices(data, force, days)).finally(() => {
     if (buyerPricesInflight === request) buyerPricesInflight = null;
   });
   buyerPricesInflight = request;
   return request.promise;
 }
 
-async function fetchOzonBuyerPrices(data, force) {
+async function fetchOzonBuyerPrices(data, force, days) {
   const { since, to } = buyerPriceWindow();
-  const key = "oz:buyer-price:" + since;
   const start = Date.parse(since), end = Date.parse(to);
+  const recentFrom = start - 864e5;
+  const chartFrom = new Date(recentFrom - (days - 8) * 864e5).toISOString();
+  const key = "oz:buyer-chart:" + chartFrom;
   return cached(key, force, async () => {
     const offerBySku = new Map((data.allOrders || []).flatMap((o) => (o.products || [])
       .filter((p) => p.sku != null && p.offer_id)
       .map((p) => [String(p.sku), p.offer_id])));
     const results = [];
+    const byPosting = Object.create(null);
     let complete = true;
     for (const [list, get] of [
       ["/v3/posting/fbo/list", "/v2/posting/fbo/get"],
@@ -107,7 +111,7 @@ async function fetchOzonBuyerPrices(data, force) {
     ]) {
       let postings;
       try {
-        postings = await fetchPostings(list, since, to, { financial_data: true });
+        postings = await fetchPostings(list, chartFrom, new Date().toISOString(), { financial_data: true });
       } catch {
         console.warn("Ozon: цены покупателя — не загрузился " + list);
         complete = false;
@@ -117,13 +121,13 @@ async function fetchOzonBuyerPrices(data, force) {
       for (const order of postings) {
         if (isCanceledPosting(order) || !(order.products || []).length) continue;
         const placedAt = Date.parse(order.order_date || order.created_at || order.in_process_at);
-        if (!Number.isFinite(placedAt) || placedAt < start || placedAt > end) continue;
+        if (!Number.isFinite(placedAt)) continue;
         if (order.posting_number) {
           if (seen.has(order.posting_number)) continue;
           seen.add(order.posting_number);
         }
         let details = null;
-        if (order.posting_number && order.products.some((p) => buyerPriceForProduct(p, order.financial_data) == null)) {
+        if (order.posting_number && placedAt >= recentFrom && order.products.some((p) => buyerPriceForProduct(p, order.financial_data) == null)) {
           try {
             const response = await ozPost(OZ_BASE + get, {
               posting_number: order.posting_number,
@@ -138,21 +142,23 @@ async function fetchOzonBuyerPrices(data, force) {
           }
         }
         if (details && isCanceledPosting(details)) continue;
+        const paid = Object.create(null);
         for (const p of order.products) {
           const detailProduct = details?.products?.find((item) => String(item.sku) === String(p.sku));
-          results.push({
-            article: p.offer_id || offerBySku.get(String(p.sku)),
-            quantity: p.quantity,
-            price: buyerPriceForProduct(p, order.financial_data)
-              ?? (details && buyerPriceForProduct(detailProduct || p, details.financial_data)),
-          });
+          const price = buyerPriceForProduct(p, order.financial_data)
+            ?? (details && buyerPriceForProduct(detailProduct || p, details.financial_data));
+          if (price != null && p.sku != null) paid[String(p.sku)] = price;
+          if (placedAt >= start && placedAt <= end) {
+            results.push({ article: p.offer_id || offerBySku.get(String(p.sku)), quantity: p.quantity, price });
+          }
         }
+        if (order.posting_number) byPosting[order.posting_number] = paid;
       }
     }
     const prices = weightedBuyerPrices(results);
     console.info("Ozon: цена покупателя доступна по " + Object.keys(prices).length + " артикулам");
-    return complete ? prices : null;
-  }, (prices) => prices !== null && Object.keys(prices).length > 0);
+    return { averages: complete ? prices : null, byPosting };
+  }, (result) => result !== null && result.averages !== null);
 }
 
 async function fetchOzon(force) {
