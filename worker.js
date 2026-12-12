@@ -764,11 +764,24 @@ async function returnsAlert(env, mode) {
     const ready = items.filter((x) => /готов.*выдач/i.test(x.returnStatus || x.status || ""));
     if (mode === "new") {
       if (!env.RETURNS_KV) continue;                 /* без памяти «новые» не определить — только сводки */
+      // WB может дополнить строку отчёта после первого уведомления.
+      // Сопоставляем все доступные номера, включая ключи прежней версии.
+      const seen = new Set();
       for (const x of ready) {
-        const id = `ret:${cab}:${x.srid || x.shkId || x.stickerId}`;
-        if (await env.RETURNS_KV.get(id)) continue;
-        all.push({ cab, x });
-        await env.RETURNS_KV.put(id, "1", { expirationTtl: 60 * 86400 });
+        const ids = [...new Set([x.srid, x.shkId, x.stickerId]
+          .map(v => String(v ?? "").trim()).filter(v => v && v !== "0"))];
+        const keys = ids.map(id => `ret:${cab}:${id}`);
+        if (!keys.length) {
+          const fields = [x.nmId, x.techSize, x.dstOfficeAddress, x.returnType, x.readyToReturnDt];
+          const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(fields)));
+          keys.push(`ret:anon:${cab}:${Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("")}`);
+        }
+        const known = await Promise.all(keys.map(k => seen.has(k) || env.RETURNS_KV.get(k)));
+        if (!known.some(Boolean)) all.push({ cab, x });
+        for (const [i, k] of keys.entries()) {
+          seen.add(k);
+          if (!known[i]) await env.RETURNS_KV.put(k, "1", { expirationTtl: 60 * 86400 });
+        }
       }
     } else {
       for (const x of ready) all.push({ cab, x });
@@ -817,7 +830,7 @@ async function returnsAlert(env, mode) {
   const text = parts.join("\n").replace(/\n{3,}/g, "\n\n");
 
   let delivered = true;
-  for (const chat of String(env.TG_CHAT_ID).split(",").map((s) => s.trim()).filter(Boolean)) {
+  for (const chat of new Set(String(env.TG_CHAT_ID).split(",").map((s) => s.trim()).filter(Boolean))) {
     const response = await fetch(`https://api.telegram.org/bot${env.TG_BOT_TOKEN}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
