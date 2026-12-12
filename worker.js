@@ -680,7 +680,7 @@ async function returnArticlesByNm(env, cab, returns, from) {
   for (const x of returns) {
     const nm = String(x.nmId ?? "");
     if (!/^\d+$/.test(nm)) continue;
-    const article = String(x.vendorCode || x.supplierArticle || "").trim();
+    const article = String(x.supplierArticle || "").trim();
     if (article) articles.set(nm, article);
     ids.add(nm);
   }
@@ -694,8 +694,8 @@ async function returnArticlesByNm(env, cab, returns, from) {
         const { results = [] } = await env.HISTORY_DB.prepare(
           `SELECT nm_id, vendor_article FROM (
             SELECT nm_id, vendor_article, ROW_NUMBER() OVER (
-              PARTITION BY nm_id ORDER BY day DESC,
-              CASE source WHEN 'prices' THEN 0 WHEN 'orders' THEN 1 ELSE 2 END,
+              PARTITION BY nm_id ORDER BY
+              CASE source WHEN 'orders' THEN 0 WHEN 'prices' THEN 1 ELSE 2 END, day DESC,
               captured_at DESC, vendor_article
             ) AS position
             FROM daily_history
@@ -710,6 +710,10 @@ async function returnArticlesByNm(env, cab, returns, from) {
     }
   }
 
+  for (const x of returns) {
+    const nm = String(x.nmId ?? ""), code = String(x.vendorCode || "").trim();
+    if (code && !articles.has(nm)) articles.set(nm, code);
+  }
   const remaining = missing();
   if (remaining.length && (env[`WB_CONTENT_KEY_${cab}`] || env[`WB_ANAL_KEY_${cab}`])) {
     try {
@@ -731,6 +735,10 @@ async function returnsAlert(env, mode) {
   const from = isoD(new Date(Date.now() - 30 * 864e5)), to = isoD(new Date());
   const errors = [];
   const errorKeys = [];
+  const pendingSnapshots = [];
+  const saveSnapshots = async () => {
+    for (const [key, value] of pendingSnapshots) await env.RETURNS_KV.put(key, value);
+  };
   const addError = async (cab, reason, message) => {
     console.warn("returns check failed", CAB_NAMES[cab], reason);
     if (!env.RETURNS_KV) return;
@@ -764,31 +772,52 @@ async function returnsAlert(env, mode) {
     const ready = items.filter((x) => /готов.*выдач/i.test(x.returnStatus || x.status || ""));
     if (mode === "new") {
       if (!env.RETURNS_KV) continue;                 /* без памяти «новые» не определить — только сводки */
-      // WB может дополнить строку отчёта после первого уведомления.
-      // Сопоставляем все доступные номера, включая ключи прежней версии.
-      const seen = new Set();
+      // Один сигнал на артикул в ПВЗ, пока он остаётся в выдаче.
+      const stateKey = `returns:active:v2:${cab}`;
+      const previous = new Map(JSON.parse(await env.RETURNS_KV.get(stateKey) || "[]"));
+      const active = new Map();
+      const groupsByProduct = new Map();
       for (const x of ready) {
-        const ids = [...new Set([x.srid, x.shkId, x.stickerId]
-          .map(v => String(v ?? "").trim()).filter(v => v && v !== "0"))];
-        const keys = ids.map(id => `ret:${cab}:${id}`);
-        if (!keys.length) {
-          const fields = [x.nmId, x.techSize, x.dstOfficeAddress, x.returnType, x.readyToReturnDt];
-          const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(fields)));
-          keys.push(`ret:anon:${cab}:${Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("")}`);
+        const office = String(x.dstOfficeAddress || x.dstOfficeId || "").toLowerCase().replace(/[^а-яёa-z0-9]/gi, "");
+        const product = x.nmId || x.supplierArticle || x.vendorCode || x.srid || x.shkId || x.stickerId || x.subjectName;
+        const id = JSON.stringify([office, String(product)]);
+        active.set(id, 0);
+        if (!groupsByProduct.has(id)) groupsByProduct.set(id, []);
+        groupsByProduct.get(id).push(x);
+      }
+      for (const [id, rows] of groupsByProduct) {
+        if (previous.has(id)) continue;
+        // Учитываем уже отправленные уведомления прежней версии.
+        let notified = false;
+        for (const x of rows) {
+          const ids = [x.srid, x.shkId, x.stickerId].map(v => String(v ?? "").trim()).filter(v => v && v !== "0");
+          const keys = ids.map(v => `ret:${cab}:${v}`);
+          if (!keys.length) {
+            const fields = [x.nmId, x.techSize, x.dstOfficeAddress, x.returnType, x.readyToReturnDt];
+            const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(fields)));
+            keys.push(`ret:anon:${cab}:${Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("")}`);
+          }
+          if ((await Promise.all(keys.map(k => env.RETURNS_KV.get(k)))).some(Boolean)) {
+            notified = true;
+            break;
+          }
         }
-        const known = await Promise.all(keys.map(k => seen.has(k) || env.RETURNS_KV.get(k)));
-        if (!known.some(Boolean)) all.push({ cab, x });
-        for (const [i, k] of keys.entries()) {
-          seen.add(k);
-          if (!known[i]) await env.RETURNS_KV.put(k, "1", { expirationTtl: 60 * 86400 });
+        if (!notified) for (const x of rows) all.push({ cab, x });
+      }
+      // Переживаем временное исчезновение строк из отчёта WB.
+      for (const [id, misses] of previous) {
+        if (!active.has(id) && (items.length >= 1000 || misses < 2)) {
+          active.set(id, items.length >= 1000 ? misses : misses + 1);
         }
       }
+      const snapshot = JSON.stringify([...active]);
+      if (snapshot !== JSON.stringify([...previous])) pendingSnapshots.push([stateKey, snapshot]);
     } else {
       for (const x of ready) all.push({ cab, x });
     }
   }
 
-  if (!all.length && !errors.length) return;        /* забирать нечего — не беспокоим */
+  if (!all.length && !errors.length) return saveSnapshots();        /* забирать нечего — не беспокоим */
 
   /* Компактно: ПВЗ и тип возврата — один раз в шапке блока, в строке только товар и дата */
   const fmtDay = (s) => s ? new Date(s).toLocaleDateString("ru", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit" }) : "";
@@ -802,7 +831,7 @@ async function returnsAlert(env, mode) {
     const article = articlesByCab.get(cab).get(nm);
     const product = article ? `<b>${esc(article)}</b>` : esc(x.subjectName || "Товар");
     const size = x.techSize ? ` · ${esc(x.techSize)}` : "";
-    const link = /^\d+$/.test(nm) ? ` · <a href="https://www.wildberries.ru/catalog/${nm}/detail.aspx">${nm}</a>` : "";
+    const link = /^\d+$/.test(nm) ? ` · <a href="https://www.wildberries.ru/catalog/${nm}/detail.aspx">${article ? "WB" : nm}</a>` : "";
     const date = x.readyToReturnDt ? ` · с ${fmtDay(x.readyToReturnDt)}` : "";
     return `• ${product}${size}${link}${date}`;
   };
@@ -842,6 +871,7 @@ async function returnsAlert(env, mode) {
     }
   }
   if (delivered) {
+    await saveSnapshots();
     for (const key of errorKeys) await env.RETURNS_KV.put(key, "1", { expirationTtl: 86400 });
   }
 }
