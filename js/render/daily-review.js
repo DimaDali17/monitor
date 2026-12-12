@@ -16,7 +16,7 @@ export function setDailyReviewLevel(value) {
 }
 
 const number = (value, digits = 0) => value.toLocaleString("ru-RU", { maximumFractionDigits: digits });
-const signed = (value) => (value < 0 ? "−" : value > 0 ? "+" : "") + number(Math.abs(value), 1);
+const signed = (value) => (value < 0 ? "−" : value > 0 ? "+" : "") + number(Math.abs(value));
 const movement = (value) => value < 0 ? "down" : value > 0 ? "up" : "";
 const key = (article) => String(article || "").trim().toLowerCase();
 const countDelta = (row) => row.yesterday.qty - row.baseline.qty / BASE_DAYS;
@@ -115,19 +115,29 @@ function stockCells(row) {
     <span class="down">${missing.length ? `Нет на FBW: ${esc(missing.join(", "))}` : ""}</span>`;
 }
 
+function signedCell(change, unit = "") {
+  if (change === null) return "<span>—</span>";
+  const rounded = Math.sign(change) * Math.round(Math.abs(change));
+  return `<span class="delta ${movement(rounded)}">${signed(rounded)}${unit}</span>`;
+}
+
 function valueCells(row, adsReady, article = false) {
   const y = row.yesterday, b = row.baseline;
-  const delta = countDelta(row);
+  const avgQty = b.qty / BASE_DAYS;
+  const avgSpend = b.spend / BASE_DAYS;
+  const percentChange = (current, baseline) => baseline > 0 ? 100 * (current - baseline) / baseline : null;
   const money = (x) => adsReady ? number(x) : "—";
   const ratio = (x) => {
     const revenues = article ? x.revenue : x.adRevenue;
     return adsReady && row.advertised && revenues > 0 ? number(100 * x.spend / revenues, 1) + "%" : "—";
   };
   return `<span><strong>${number(y.qty)}</strong></span>
-    <span class="base">${number(b.qty / BASE_DAYS, 1)}</span>
-    <span class="delta ${movement(delta)}">${signed(delta)}</span>
+    <span class="base">${number(avgQty)}</span>
+    ${signedCell(countDelta(row))}
+    ${signedCell(percentChange(y.qty, avgQty), "%")}
     <span><strong>${money(y.spend)}</strong></span>
-    <span class="base">${money(b.spend / BASE_DAYS)}</span>
+    <span class="base">${money(avgSpend)}</span>
+    ${signedCell(adsReady ? percentChange(y.spend, avgSpend) : null, "%")}
     <span><strong>${ratio(y)}</strong></span>
     <span class="base">${ratio(b)}</span>`;
 }
@@ -148,37 +158,42 @@ export function dailyReviewHTML(vm) {
     <span>${row.knownArticle ? `<button type="button" class="daily-review-article" title="Применить фильтр по артикулу" data-article="${esc(row.name)}" onclick="App.addFA(1,this.dataset.article)">${esc(row.name)}</button>` : esc(row.name)}</span>
     ${valueCells(row, adsReady, true)}${stockCells(row)}</div>`;
 
-  const renderRows = (items, ordered = false) => {
-    if (level === "article") return items.map(renderArticle).join("");
+  const unavailableCells = (items) => {
+    const unavailable = items.filter((x) => x.knownArticle && x.baseline.qty > 0 && x.fbw === 0).length;
+    return `<span></span><span></span><span>${unavailable ? `Без FBW: ${unavailable} арт.` : ""}</span>`;
+  };
+
+  const section = (name, items, children, className = "") => {
+    if (!items.length) return "";
+    return `<details class="${className}">
+      <summary class="daily-review-row"><span><strong>${esc(name)}</strong></span>
+        ${valueCells(rollup(name, items), adsReady)}${unavailableCells(items)}</summary>
+      ${children}</details>`;
+  };
+
+  const renderGrouped = (items, field, ordered = false) => {
     const grouped = new Map();
     for (const article of items) {
-      const name = article[level];
+      const name = article[field];
       if (!grouped.has(name)) grouped.set(name, []);
       grouped.get(name).push(article);
     }
     const groups = [...grouped].map(([name, members]) => ({ ...rollup(name, members), members }));
     if (!ordered) groups.sort(sorted);
-    const open = ordered ? groups.reduce((lowest, row) =>
-      countDelta(row) < (lowest ? countDelta(lowest) : 0) ? row : lowest, null) : null;
-    return groups.map((row) => {
-      const unavailable = row.members.filter((x) => x.knownArticle && x.baseline.qty > 0 && x.fbw === 0).length;
-      return `<details${row === open ? " open" : ""}>
-        <summary class="daily-review-row"><span><strong>${esc(row.name)}</strong></span>
-          ${valueCells(row, adsReady)}<span></span><span></span><span>${unavailable ? `Без FBW: ${unavailable} арт.` : ""}</span></summary>
-        ${row.members.map(renderArticle).join("")}</details>`;
-    }).join("");
+    return groups.map(({ name, members }) =>
+      section(name, members, members.map(renderArticle).join(""), "daily-review-group")).join("");
   };
 
   const socks = priority.filter((row) => priorityRank(row) < THERMAL_SOCK_GROUPS.length);
-  const remaining = priority.filter((row) => priorityRank(row) >= THERMAL_SOCK_GROUPS.length);
-  const rows = level === "subject" ? renderRows(priority, true) :
-    (socks.length ? `<div class="daily-review-row header"><span>Термоноски</span>
-      ${valueCells(rollup("Термоноски", socks), adsReady)}${noStock}</div>${renderRows(socks, true)}` : "") +
-    renderRows(remaining, true);
-  const otherRows = other.length ? `<details class="daily-review-other">
-    <summary class="daily-review-row"><span><strong>Остальное</strong> <span class="base">${number(other.length)} арт.</span></span>
-      ${valueCells(rollup("Остальное", other), adsReady)}${noStock}</summary>
-    ${renderRows(other)}</details>` : "";
+  const shirts = priority.filter((row) => priorityRank(row) === THERMAL_SOCK_GROUPS.length);
+  const shorts = priority.filter((row) => priorityRank(row) === THERMAL_SOCK_GROUPS.length + 1);
+  const rows = section("Термоноски", socks, level === "article" ? socks.map(renderArticle).join("") :
+    renderGrouped(socks, "group", true), "daily-review-category") +
+    section("Майки EF", shirts, shirts.map(renderArticle).join(""), "daily-review-category") +
+    section("Шорты", shorts, shorts.map(renderArticle).join(""), "daily-review-category");
+  const otherRows = section("Остальное", other,
+    level === "article" ? other.map(renderArticle).join("") : renderGrouped(other, level),
+    "daily-review-other");
 
   const date = (day) => day.slice(8, 10) + "." + day.slice(5, 7);
   const adStatus = !ads ? " · Реклама загружается"
@@ -191,8 +206,8 @@ export function dailyReviewHTML(vm) {
     <div class="daily-review-note">Вчера / база ${date(data.start)}–${date(data.end)} · заказы и расход в среднем за день · ДРР по суммам периода${adStatus}</div>
     <div class="sw"><div class="daily-review-grid">
       <div class="daily-review-row bands"><span></span><span class="orders">Заказы, шт.</span><span class="spend">Расход, ₽</span><span class="drr">ДРР</span><span class="stocks">Остатки сейчас, шт.</span></div>
-      <div class="daily-review-row header"><span>${LEVELS[level]}</span><span>Вчера</span><span>Среднее</span><span>Разница</span>
-        <span>Вчера</span><span>Среднее</span><span>Вчера</span><span>База</span><span>FBW</span><span>FBS</span><span>Примечание</span></div>
+      <div class="daily-review-row header"><span>Категория</span><span>Вчера</span><span>Среднее</span><span>Δ шт.</span><span>Δ %</span>
+        <span>Вчера</span><span>Среднее</span><span>Δ %</span><span>Вчера</span><span>База</span><span>FBW</span><span>FBS</span><span>Примечание</span></div>
       <div class="daily-review-row total"><span>Всего</span>${valueCells(total, adsReady)}${noStock}</div>
       ${rows}${otherRows}${articles.length ? "" : '<div class="em">За выбранный период данных нет</div>'}</div></div>
     <div class="daily-review-note">ДРР по группе — расход к сумме всех заказов группы. В остатках выделены отсутствующие на FBW размеры из двух самых заказываемых за период.</div></section>`;
