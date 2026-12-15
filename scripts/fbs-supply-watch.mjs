@@ -303,8 +303,13 @@ try {
     commandStats.ffFromAllowedChat++;
 
     const sentAt = Number(message.date) * 1000;
-    if (!Number.isFinite(sentAt) || sentAt > now || now - sentAt > 24 * HOUR) {
-      await telegramTo(chatId, "Не запускаю отсчёт: сообщение слишком старое. Напиши «ФФ забрал» ещё раз.");
+    const age = Date.now() - sentAt;
+    if (!Number.isFinite(age) || age < 0) {
+      await telegramTo(chatId, "Не удалось определить время отправки. Отправь /ff@ef_return_bot новым сообщением.");
+      continue;
+    }
+    if (age > 24 * HOUR) {
+      await telegramTo(chatId, "Не запускаю отсчёт: сообщение слишком старое. Отправь /ff@ef_return_bot новым сообщением.");
       continue;
     }
     const pickupDay = mskParts(sentAt).day;
