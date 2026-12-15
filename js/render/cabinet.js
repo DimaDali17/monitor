@@ -38,16 +38,20 @@ export function renderCabinet(n) {
   const vm = buildVM(n);
   const type = vm.isOz ? "oz" : "wb";
 
+  const topCards = `<div class="top3">
+      <div class="top3c" style="flex:0 1 245px;min-width:225px">${filterHTML(n)}</div>
+      <div class="top3c" style="${n === 1 ? "flex:0.8 1 290px;min-width:230px" : "flex:1 1 280px;min-width:260px"}">${alertsHTML(n)}</div>
+      ${n === 1 ? `<div class="top3c" style="flex:1.3 1 420px;min-width:290px">${planHTML(n)}</div>` : `<div class="top3c" style="flex:1.6 1 360px;min-width:300px">${structureHTML(n)}</div>`}
+    </div>`;
+  const header = n === 1 ? `<div class="easyform-top">
+      <div class="easyform-top-left">${topCards}${dailyReviewHTML(vm)}</div>
+      <div class="easyform-top-demand">${structureHTML(n)}</div>
+    </div>` : topCards;
+
   el.innerHTML =
     issuesHTML(n) +
     (vm.isOz ? "" : returnsHTML(n)) +
-    `<div class="top3" style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;margin-bottom:14px">
-       <div class="top3c" style="flex:0 1 245px;min-width:225px">${filterHTML(n)}</div>
-       <div class="top3c" style="${n === 1 ? "flex:0.8 1 290px;min-width:270px" : "flex:1 1 280px;min-width:260px"}">${alertsHTML(n)}</div>
-       ${n === 1 ? `<div class="top3c" style="flex:1.3 1 420px;min-width:390px">${planHTML(n)}</div>` : ""}
-       <div class="top3c" style="flex:${n === 1 ? "1 1 320px" : "1.6 1 360px"};min-width:300px">${structureHTML(n)}</div>
-     </div>` +
-    (n === 1 ? dailyReviewHTML(vm) : "") +
+    header +
     metricsHTML(n, vm, type) +
     chartHTML(n, vm, type) +
     ordersHTML(n, vm, type) +
