@@ -201,11 +201,32 @@ function seasonalDays(season, stk, buyrate, dailyOrders, today, info) {
   if (!season || stk <= 0) return null;
   const curve = sheets.seasonWk[season];
   if (!curve || !Object.keys(curve).length) return null;
-  const Hd = (ms) => curve[isoWeekNum(ms)] || 0;
+  /* Annual calendar profile: fixed month/day, not the live ISO week.
+     Jan 4 starts the first seven-day bucket; New Year is a separate period. */
+  const Hd = (ms) => {
+    const date = new Date(ms);
+    const m = date.getMonth(), day = date.getDate();
+    if (season === "winter" && ((m === 11 && day >= 28) || (m === 0 && day <= 3))) return 2;
+    const ordinal = (Date.UTC(2027, m, day) - Date.UTC(2027, 0, 4)) / DAY;
+    let wk = ordinal < 0 ? 52 : Math.min(52, 1 + Math.floor(ordinal / 7));
+    if (m === 11 && day >= 14 && day <= 20) wk = 50;
+    if (m === 11 && day >= 21 && day <= 27) wk = 51;
+    if (m === 11 && day >= 28) wk = 52;
+    const value = curve[wk];
+    if (Number.isFinite(value)) return value;
+    for (let offset = 1; offset < 52; offset++) {
+      const prev = curve[((wk - 1 - offset + 52) % 52) + 1];
+      const next = curve[((wk - 1 + offset) % 52) + 1];
+      if (Number.isFinite(prev) && Number.isFinite(next)) return (prev + next) / 2;
+      if (Number.isFinite(prev)) return prev;
+      if (Number.isFinite(next)) return next;
+    }
+    return NaN;
+  };
   let num = 0, wsum = 0;
   for (let i = 0; i < dailyOrders.length; i++) {
     const H = Hd(today - (i + 1) * DAY);
-    if (H <= 0) continue;                       /* день вне сезона — в базу не берём */
+    if (!Number.isFinite(H) || H <= 0) continue;                       /* день вне сезона — в базу не берём */
     num += (dailyOrders[i] || 0) / H;
     wsum += 1;
   }
@@ -217,7 +238,13 @@ function seasonalDays(season, stk, buyrate, dailyOrders, today, info) {
     info.periodDays = dailyOrders.length;
     info.plain = info.periodDays ? info.days.reduce((x, y) => x + y, 0) / info.periodDays : 0;
     info.hNow = Hd(today);
-    info.hNext = [0, 1, 2, 3].map((k) => Hd(today + k * 7 * DAY));
+    info.hNext = [];
+    for (let k = 0; k < 28; k++) {
+      const date = new Date(today); date.setDate(date.getDate() + k);
+      const h = Hd(date.getTime());
+      const label = date.toLocaleDateString("ru-RU", {day:"2-digit", month:"2-digit"});
+      if (!info.hNext.length || info.hNext[info.hNext.length - 1].h !== h) info.hNext.push({label, h});
+    }
     info.sdpu = sdpu; info.buyrate = buyrate; info.stk = stk;
   }
   let rem = stk, d = 0;
@@ -226,6 +253,10 @@ function seasonalDays(season, stk, buyrate, dailyOrders, today, info) {
     if (sales <= 0) { d += 1; continue; }
     if (sales >= rem) { d += rem / sales; rem = 0; break; }
     rem -= sales; d += 1;
+  }
+  if (info && rem <= 0) {
+    const end = new Date(today); end.setDate(end.getDate() + Math.max(0, Math.ceil(d) - 1));
+    info.endDate = end.toLocaleDateString("ru-RU");
   }
   return rem > 0 ? Infinity : Math.round(d);
 }
@@ -237,7 +268,7 @@ function fmtSeason(d, info) {
   if (d === "off") return `<span style="color:var(--ink3);cursor:help" data-tip="Сейчас вне сезона — оценить нельзя">—</span>`;
   const txt = d === Infinity ? "∞" : fmtDays(d);
   if (!info || info.sdpu == null) return txt;
-  return `<span style="cursor:help;border-bottom:1px dotted var(--ink3)" data-tip="${esc(seasonTip(info))}">${txt}</span>`;
+  return `<span style="cursor:help;border-bottom:1px dotted var(--ink3)" data-tip="${esc(seasonTip(info))}">${txt}${info.endDate ? `<br><small>${info.endDate}</small>` : ""}</span>`;
 }
 /* Подсказка: из чего получился «ВБ сезон» */
 function seasonTip(i) {
@@ -245,7 +276,7 @@ function seasonTip(i) {
   const nowDay = i.sdpu * i.hNow * i.buyrate;
   return `Заказы за ${i.periodDays} полных дн. (вчера → ${i.periodDays} дн. назад): ${i.days.join(" / ")}. ` +
     `Среднее за период: ${f(i.plain)} в день. ` +
-    `Спрос на коэф. 1: ${f(i.sdpu)} в день. Кривая: сейчас ${f(i.hNow)}, по неделям вперёд ${i.hNext.map(f).join(" / ")}. ` +
+    `Спрос на коэф. 1: ${f(i.sdpu)} в день. Кривая: сейчас ${f(i.hNow)}, по датам ${i.hNext.map(({label,h}) => `${label}: ${f(h)}`).join(" / ")}. ` +
     `Продаж сейчас по модели ~${f(nowDay)}/день (выкуп ${Math.round(i.buyrate * 100)}%). Остаток ${i.stk} шт.`;
 }
 
