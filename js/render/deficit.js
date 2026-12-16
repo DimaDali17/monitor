@@ -250,14 +250,18 @@ function seasonalDays(season, stk, buyrate, dailyOrders, today, info) {
   let rem = stk, d = 0;
   for (let k = 0; k < 1095; k++) {             /* до 3 лет вперёд */
     const sales = sdpu * Hd(today + k * DAY) * buyrate;
-    if (sales <= 0) { d += 1; continue; }
+    if (sales <= 0) {
+      if (info) {
+        if (!info.pauseDays) info.pauseStock = rem;
+        info.pauseDays = (info.pauseDays || 0) + 1;
+      }
+      d += 1;
+      continue;
+    }
     if (sales >= rem) { d += rem / sales; rem = 0; break; }
     rem -= sales; d += 1;
   }
-  if (info && rem <= 0) {
-    const end = new Date(today); end.setDate(end.getDate() + Math.max(0, Math.ceil(d) - 1));
-    info.endDate = end.toLocaleDateString("ru-RU");
-  }
+  if (info && rem <= 0) info.calendarDays = Math.round(d);
   return rem > 0 ? Infinity : Math.round(d);
 }
 function fbsOverMark(fbs, base) {
@@ -268,13 +272,16 @@ function fmtSeason(d, info) {
   if (d === "off") return `<span style="color:var(--ink3);cursor:help" data-tip="Сейчас вне сезона — оценить нельзя">—</span>`;
   const txt = d === Infinity ? "∞" : fmtDays(d);
   if (!info || info.sdpu == null) return txt;
-  return `<span style="cursor:help;border-bottom:1px dotted var(--ink3)" data-tip="${esc(seasonTip(info))}">${txt}${info.endDate ? `<br><small>${info.endDate}</small>` : ""}</span>`;
+  return `<span style="cursor:help;border-bottom:1px dotted var(--ink3)" data-tip="${esc(seasonTip(info))}">${txt}</span>`;
 }
 /* Подсказка: из чего получился «ВБ сезон» */
 function seasonTip(i) {
   const f = (x) => (Math.round(x * 100) / 100).toLocaleString("ru");
   const nowDay = i.sdpu * i.hNow * i.buyrate;
-  return `Заказы за ${i.periodDays} полных дн. (вчера → ${i.periodDays} дн. назад): ${i.days.join(" / ")}. ` +
+  const pause = i.pauseDays && i.calendarDays
+    ? `Из ${i.calendarDays} дней запаса ${i.pauseDays} дн. с нулевым спросом по кривой. К началу паузы останется ≈${Math.round(i.pauseStock)} шт. Дней со спросом ≈${i.calendarDays - i.pauseDays}. `
+    : "";
+  return pause + `Заказы за ${i.periodDays} полных дн. (вчера → ${i.periodDays} дн. назад): ${i.days.join(" / ")}. ` +
     `Среднее за период: ${f(i.plain)} в день. ` +
     `Спрос на коэф. 1: ${f(i.sdpu)} в день. Кривая: сейчас ${f(i.hNow)}, по датам ${i.hNext.map(({label,h}) => `${label}: ${f(h)}`).join(" / ")}. ` +
     `Продаж сейчас по модели ~${f(nowDay)}/день (выкуп ${Math.round(i.buyrate * 100)}%). Остаток ${i.stk} шт.`;
