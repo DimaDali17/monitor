@@ -1,0 +1,28 @@
+name: Тест сводки СЦ по городам
+on:
+  push:
+    branches: [test/fbs-city-preview-20261218]
+    paths: [.github/workflows/test-city-preview.yml]
+permissions: {}
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Отправить тест в чат поставок
+        env:
+          BOT: ${{ secrets.TG_BOT_TOKEN }}
+          CHATS: ${{ secrets.TG_CHAT_ID }}
+        shell: python
+        run: |
+          import json, os, urllib.request, urllib.error
+          message = "🧪 Тест · поставки за 17.12\n📦 Отгрузка на СЦ · контроль через 30 минут\n✅ На СЦ 10 из 15 · 🟡 Ждём 5\n<pre>Город      Дата   №      Шт   Ждём  На СЦ\nКазань     17.12  5445   48    🟡\nКраснодар  17.12  2129   10          ✅\nКраснодар  17.12  3147    2          ✅\nМск        17.12  0002   17    🟡\nМск        17.12  2354   50          ✅\nМск        17.12  2717   34          ✅\nМск        17.12  9903   40          ✅\nМск        17.12  2940   18          ✅\nНск        17.12  4079   24    🟡\nНск        17.12  2540   22          ✅\nНск        17.12  9992    3          ✅\nНск        17.12  3015    2          ✅\nУрал       17.12  5490   22    🟡\nШушары     17.12  6733    4          ✅\nЮг         17.12  4211   16    🟡</pre>"
+          chats = {s.strip() for s in os.environ['CHATS'].split(',') if s.strip()}
+          assert chats and os.environ['BOT'], 'Telegram configuration missing'
+          for chat in chats:
+              data = json.dumps(dict(chat_id=chat, text=message, parse_mode='HTML')).encode()
+              req = urllib.request.Request('https://api.telegram.org/bot' + os.environ['BOT'] + '/sendMessage', data=data, headers={'Content-Type':'application/json'})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as response:
+                      assert json.load(response)['ok']
+              except urllib.error.URLError:
+                  raise SystemExit('Telegram delivery failed')
