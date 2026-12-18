@@ -1,3 +1,4 @@
+import { storefrontHTML, showStore } from "./storefront.js";
 import { D, VM } from "../state.js";
 import { buildVM } from "../vm.js";
 import { filterHTML } from "./filters.js";
@@ -58,9 +59,11 @@ export function renderCabinet(n) {
     deficitHTML(n) +
     stocksHTML(n) +
     fbsStocksHTML(n) +
+    (n === 1 ? storefrontHTML() : "") +
     seasonHTML(n) +
     adsHTML(n) +
     (type === "wb" && (n === 1 || n === 2) ? profitabilityHTML(n, vm) : "");
+  if (n === 1) showStore(el.querySelector("#ef-store"), D[n]);
 }
 
 /* Точечная перерисовка — сортировка таблицы не должна пересобирать график */
