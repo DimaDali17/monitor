@@ -1,0 +1,43 @@
+name: Витрина EasyForm WB
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['scripts/wb-store.mjs', '.github/workflows/wb-store.yml']
+  schedule:
+    - cron: '0 5,9,13,17 * * *'
+permissions:
+  contents: write
+concurrency: wb-store
+jobs:
+  prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          npm install --prefix "$RUNNER_TEMP/shop" playwright@1.56.1 --ignore-scripts
+          cp scripts/wb-store.mjs "$RUNNER_TEMP/shop/"
+          node "$RUNNER_TEMP/shop/wb-store.mjs"
+      - name: Записать историю
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git config user.name github-actions
+          git config user.email github-actions[bot]@users.noreply.github.com
+          gh auth setup-git
+          if git ls-remote --exit-code origin refs/heads/store-prices; then
+            git fetch origin store-prices
+            git worktree add --detach "$RUNNER_TEMP/history" FETCH_HEAD
+          else
+            git worktree add --detach "$RUNNER_TEMP/history" HEAD
+            git -C "$RUNNER_TEMP/history" switch --orphan store-prices
+          fi
+          cd "$RUNNER_TEMP/history"
+          node -e "const fs=require('fs'),p='prices.json',obj=fs.existsSync(p)?JSON.parse(fs.readFileSync(p)):{};const s=require(process.env.RUNNER_TEMP+'/snapshot.json');obj[s.day]=s;fs.writeFileSync(p,JSON.stringify(Object.fromEntries(Object.keys(obj).sort().slice(-31).map(k=>[k,obj[k]]))))"
+          git add prices.json
+          git commit -m "Витрина WB $(date -u +%FT%TZ)"
+          git push origin HEAD:refs/heads/store-prices
