@@ -350,13 +350,32 @@ function supplyHeading(item, day) {
   return `<b>№${esc(item.id.slice(-4))} · ${esc(item.warehouse)} (${date})</b>`;
 }
 
-function scReportRow(item, day, orderCount) {
-  const quantity = Number.isFinite(orderCount) ? ` · ${orderCount} шт.` : "";
-  let status = "🟡 Ждём подтверждения от СЦ";
-  if (item.reshipmentAt) status = "🔴 Нужна повторная отгрузка";
-  else if (item.scanAt) status = `✅ На СЦ · скан ${formatTime(item.scanAt, true)}`;
-  else if (item.acceptedAt) status = "✅ В обработке (WB пока не указал время сканирования)";
-  return `${supplyHeading(item, day)}${quantity}\n${status}`;
+function scTableMessages(title, day, entries) {
+  const rows = entries.map(({ item, count }) => ({
+    city: String(item.warehouse || "—").replace(/\s+/g, " ").trim(),
+    id: item.id.slice(-4),
+    count: Number.isFinite(count) ? String(count) : "—",
+    arrived: hasReachedSc(item),
+    reship: Boolean(item.reshipmentAt),
+  })).sort((a, b) => a.city.localeCompare(b.city, "ru", { sensitivity: "base" }) || a.arrived - b.arrived);
+  const cityWidth = Math.max(5, ...rows.map(row => row.city.length));
+  const arrived = rows.filter(row => row.arrived).length;
+  const heading = `<b>📦 ${title}</b>\n✅ На СЦ ${arrived} из ${rows.length} · 🟡 Ждём ${rows.length - arrived}`;
+  const header = "Город".padEnd(cityWidth) + "  Дата   №      Шт  Ждём  На СЦ";
+  let table = header;
+  const parts = [];
+  const append = () => parts.push({ text: heading + "\n<pre>" + esc(table) + "</pre>", parseMode: "HTML" });
+  for (const row of rows) {
+    const status = row.arrived ? "      ✅" : "🟡";
+    const line = `${row.city.padEnd(cityWidth)}  ${formatDay(day)}  ${row.id}  ${row.count.padStart(3)}  ${status}${row.reship ? "  🔴 Повторная отгрузка" : ""}`;
+    if (table.length + line.length + heading.length > 3900 && table !== header) {
+      append();
+      table = header;
+    }
+    table += "\n" + line;
+  }
+  append();
+  return parts;
 }
 
 const activeCampaigns = Object.values(campaigns).filter((c) =>
@@ -435,13 +454,9 @@ for (const campaign of activeCampaigns) {
     const rows = [];
     for (const item of campaignSupplies) {
       const ids = hasReachedSc(item) ? await orderIdsForSupply(item) : item.orderIds;
-      rows.push(scReportRow(item, campaign.day, ids?.length));
+      rows.push({ item, count: ids?.length });
     }
-    const summary = allArrived ? "✅ " + arrivalSummary : "🟡 " + arrivalSummary;
-    notifications.push({
-      text: `<b>📦 Уточнение по отгрузке на СЦ · поставки ${formatDay(campaign.day)}</b>\n\n${rows.join("\n\n")}\n\n${summary}`,
-      parseMode: "HTML",
-    });
+    notifications.push(...scTableMessages("Уточнение по отгрузке на СЦ", campaign.day, rows));
     campaign.rosterNoticePending = false;
     if (checkpointDue) campaign.checkpoint30At = now;
     if (allArrived) campaign.allScannedNoticeAt ||= now;
@@ -457,16 +472,10 @@ for (const campaign of activeCampaigns) {
     const lines = [];
     for (const item of campaignSupplies) {
       const ids = hasReachedSc(item) ? await orderIdsForSupply(item) : item.orderIds;
-      lines.push(scReportRow(item, campaign.day, ids?.length));
+      lines.push({ item, count: ids?.length });
     }
-    if (allArrived) {
-      lines.push("✅ Все поставки отгружены на СЦ · " + arrivalSummary);
-      campaign.allScannedNoticeAt = now;
-    }
-    notifications.push({
-      text: `<b>📦 Отгрузка на СЦ · поставки ${formatDay(campaign.day)}</b>\n\n${lines.join("\n\n")}`,
-      parseMode: "HTML",
-    });
+    if (allArrived) campaign.allScannedNoticeAt = now;
+    notifications.push(...scTableMessages("Отгрузка на СЦ", campaign.day, lines));
     campaign.firstScanNoticeAt = now;
   }
   const sortingDue = Boolean(campaign.allScannedAt && now >= campaign.sortingStartedAt);
@@ -488,13 +497,9 @@ for (const campaign of activeCampaigns) {
       const lines = [];
       for (const item of campaignSupplies) {
         const ids = await orderIdsForSupply(item);
-        lines.push(scReportRow(item, campaign.day, ids.length));
+        lines.push({ item, count: ids.length });
       }
-      const summary = allArrived ? "✅ Все поставки отгружены на СЦ · " + arrivalSummary : arrivalSummary;
-      notifications.push({
-        text: `<b>📦 Отгрузка на СЦ · поставки ${formatDay(campaign.day)}</b>\nКонтроль через 30 минут\n\n${lines.join("\n\n")}\n\n${summary}`,
-        parseMode: "HTML",
-      });
+      notifications.push(...scTableMessages("Отгрузка на СЦ · контроль через 30 минут", campaign.day, lines));
       if (allArrived) campaign.allScannedNoticeAt = now;
     }
   }
