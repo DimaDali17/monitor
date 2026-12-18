@@ -61,35 +61,34 @@ function recordSortingProgress(item, orderIds, statusById) {
   item.sortedCount = item.sortingPassedOrderIds.length;
   return item.sortedCount;
 }
-function sortingReportRow(item) {
-  const name = `<b>№${esc(item.id.slice(-4))} · ${esc(item.warehouse)}</b>`;
-  const total = item.orderIds?.length || 0;
-  if (item.reshipmentAt) {
-    const count = item.reshipmentOrderIds?.length ?? 0;
-    return `🔴 ${name} · повторно отгрузить: ${count}` +
-      (total && Number.isFinite(item.sortedCount) ? ` · отсортировано ${item.sortedCount} из ${total}` : "");
-  }
-  if (item.sortComplete) return `🟢 ${name} · полностью отсортировано${total ? ` (${total} из ${total})` : ""}`;
-  if (total && Number.isFinite(item.sortedCount)) {
-    return `🟡 ${name} · отсортировано ${item.sortedCount} из ${total}`;
-  }
-  return `🟡 ${name} · WB пока не подтверждает прогресс сортировки`;
-}
-
 function sortingReport(campaign, checkedAt) {
-  const supplies = campaign.supplies;
-  const complete = supplies.filter((item) => item.sortComplete && !item.reshipmentAt).length;
-  const heading = `<b>📦 Сортировка FBS · поставки ${formatDay(campaign.day)}</b>\n` +
-    `Проверка ${formatTime(checkedAt)} МСК · <b>полностью отсортировано ${complete} из ${supplies.length}</b>\n`;
-  const parts = [heading];
-  for (const item of supplies) {
-    const row = sortingReportRow(item);
-    const last = parts.length - 1;
-    const combined = parts[last] + "\n" + row;
-    if (combined.length <= 3900) parts[last] = combined;
-    else parts.push(heading + "\n" + row);
+  const rows = campaign.supplies.map(item => ({
+    item,
+    city: reportWarehouse(item.warehouse).replace(/\s+/g, " "),
+    complete: Boolean(item.sortComplete && !item.reshipmentAt),
+  })).sort((a, b) => a.city.localeCompare(b.city, "ru", { sensitivity: "base" }) || a.complete - b.complete);
+  const cityWidth = Math.max(5, ...rows.map(row => row.city.length));
+  const complete = rows.filter(row => row.complete).length;
+  const day = formatDay(campaign.day);
+  const heading = `<b>📦 Сортировка FBS · поставки ${day}</b>\nПроверка ${formatTime(checkedAt)} МСК · полностью отсортировано ${complete} из ${rows.length}`;
+  const header = "Город".padEnd(cityWidth) + "  Дата   №     Сорт./шт  Статус";
+  const parts = [];
+  let table = header;
+  const append = () => parts.push({ text: heading + "\n<pre>" + esc(table) + "</pre>", parseMode: "HTML" });
+  for (const { item, city, complete } of rows) {
+    const total = item.orderIds?.length;
+    const sorted = complete && total ? total : item.sortedCount;
+    const progress = (Number.isFinite(sorted) ? sorted : "—") + "/" + (total || "—");
+    const status = item.reshipmentAt ? `🔴 Повторно: ${item.reshipmentOrderIds?.length ?? 0}` : complete ? "🟢" : "🟡";
+    const line = `${city.padEnd(cityWidth)}  ${day}  ${item.id.slice(-4)}  ${progress.padEnd(8)}  ${status}`;
+    if (table !== header && heading.length + table.length + line.length > 3900) {
+      append();
+      table = header;
+    }
+    table += "\n" + line;
   }
-  return parts.map((text) => ({ text, parseMode: "HTML" }));
+  append();
+  return parts;
 }
 
 const formatElapsed = (milliseconds) => {
@@ -108,6 +107,7 @@ const createdOnDay = (supply, day) => {
 };
 const reportWarehouse = (value) => {
   const text = String(value || "").toLocaleLowerCase("ru-RU");
+  if (text.includes("шушар")) return "Шушары";
   if (text.includes("моск") || text.includes("мск")) return "Мск";
   if (text.includes("урал") || text.includes("екатерин") || text.includes("екб")) return "Урал";
   if (text.includes("новосибир") || text.includes("новосиб") || text.includes("нск")) return "Нск";
