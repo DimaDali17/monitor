@@ -1,11 +1,6 @@
 name: Витрина EasyForm WB
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['scripts/wb-store.mjs', '.github/workflows/wb-store.yml']
-  schedule:
-    - cron: '0 5,9,13,17 * * *'
 permissions:
   contents: write
 concurrency: wb-store
