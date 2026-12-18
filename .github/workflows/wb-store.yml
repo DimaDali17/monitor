@@ -27,7 +27,7 @@ jobs:
         run: |
           set -eu
           git config user.name github-actions
-          git config user.email github-actions[bot]@users.noreply.github.com
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
           gh auth setup-git
           if git ls-remote --exit-code origin refs/heads/store-prices; then
             git fetch origin store-prices

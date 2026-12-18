@@ -6,8 +6,9 @@ try {
   const r=await page.goto('https://www.wildberries.ru/brands/easyform',{waitUntil:'domcontentloaded',timeout:60000});
   console.log('WB',r.status(),await page.title());
   const cards=page.locator('article.product-card,article[data-nm-id]');
-  await cards.first().waitFor({timeout:45000}).catch(()=>{});
-  console.log('Page',await page.title(),await cards.count(),(await page.locator('body').innerText()).slice(0,200));
+  await cards.first().waitFor({timeout:120000}).catch(()=>{});
+  console.log('Page',await page.title(),await cards.count(),(await page.locator('body').innerText()).split('\n')[0]);
+  if(!await cards.count()) throw Error('WB не показал каталог после ожидания');
   const rows={},seen=new Set();
   let idle=0,unknown=0;
   for(let k=0;k<120 && idle<6;k++){
