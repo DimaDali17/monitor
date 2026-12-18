@@ -3,13 +3,8 @@ import {artDisp, artGroup} from '../api/sheets.js';
 import {FA, FP, FG} from '../state.js';
 import {esc} from '../utils.js';
 const source='https://raw.githubusercontent.com/DimaDali17/monitor/store-prices/prices.json';
-// Public WB card metadata for listings absent from the current cabinet catalog.
-const archivedCards = {
-  '95551415': {supplierArticle:'EFlegblack', subject:'Леггинсы'},
-  '100210170': {supplierArticle:'TBEssblack', subject:'Термокомплекты'},
-  '177679360': {supplierArticle:'Leg.Dov.black.gift01', subject:'Леггинсы'},
-  '1796630731': {supplierArticle:'TB.EF.black.02', subject:'Термокомплекты'}
-};
+// EZFR listings confirmed by the cabinet owner, including when its catalog is unavailable.
+const ezfrIds = new Set(['95551415', '100210170', '177679360', '1796630731']);
 let pending, until=0, only=false;
 function historyData(){
   if(Date.now()>until){
@@ -56,12 +51,13 @@ export async function showStore(el,data){
   const matches = (selection, value) => !selection.length || selection.some(item => norm(item) === norm(value));
   const ids=new Set(snaps.flatMap(s=>Object.keys(s?.rows||{})));
   const rows=[...ids].filter(id=>/^\d+$/.test(id)).map(id=>{
+    if (ezfrIds.has(id) || cardByNm(2,id)) return null;
     const card = cardByNm(1,id);
     const record = records.get(id);
-    const article = (card?.supplierArticle && String(card.supplierArticle) !== id ? card.supplierArticle : record?.supplierArticle) || archivedCards[id]?.supplierArticle || '';
+    const article = (card?.supplierArticle && String(card.supplierArticle) !== id ? card.supplierArticle : record?.supplierArticle) || '';
     const name = artDisp(article);
     const group = artGroup(article);
-    const subject = record?.subject || record?.category || card?.subject || archivedCards[id]?.subject || group?.predmet;
+    const subject = record?.subject || record?.category || card?.subject || group?.predmet;
     if (!matches(FA[1],article) || !matches(FG[1],group?.kratko) || !matches(FP[1],subject)) return null;
     const values=snaps.map(s=>s?.rows[id]||null);
     const [a,b]=values;
