@@ -61,34 +61,42 @@ function recordSortingProgress(item, orderIds, statusById) {
   item.sortedCount = item.sortingPassedOrderIds.length;
   return item.sortedCount;
 }
+function cityMessages(heading, rows, formatLine) {
+  const parts = [];
+  let body = heading;
+  let previousCity;
+  for (const row of rows) {
+    const group = "\n\n<b>" + esc(row.city) + "</b>";
+    const line = "\n" + esc(formatLine(row));
+    if (body.length + group.length + line.length > 3900 && body !== heading) {
+      parts.push({ text: body, parseMode: "HTML" });
+      body = heading;
+      previousCity = undefined;
+    }
+    if (row.city !== previousCity) body += group;
+    previousCity = row.city;
+    body += line;
+  }
+  parts.push({ text: body, parseMode: "HTML" });
+  return parts;
+}
+
 function sortingReport(campaign, checkedAt) {
   const rows = campaign.supplies.map(item => ({
     item,
     city: reportWarehouse(item.warehouse).replace(/\s+/g, " "),
     complete: Boolean(item.sortComplete && !item.reshipmentAt),
   })).sort((a, b) => a.city.localeCompare(b.city, "ru", { sensitivity: "base" }) || a.complete - b.complete);
-  const cityWidth = Math.max(5, ...rows.map(row => row.city.length));
   const complete = rows.filter(row => row.complete).length;
   const day = formatDay(campaign.day);
   const heading = `<b>📦 Сортировка FBS · поставки ${day}</b>\nПроверка ${formatTime(checkedAt)} МСК · полностью отсортировано ${complete} из ${rows.length}`;
-  const header = "Город".padEnd(cityWidth) + "  Дата   №     Сорт./шт  Статус";
-  const parts = [];
-  let table = header;
-  const append = () => parts.push({ text: heading + "\n<pre>" + esc(table) + "</pre>", parseMode: "HTML" });
-  for (const { item, city, complete } of rows) {
+  return cityMessages(heading, rows, ({ item, complete }) => {
     const total = item.orderIds?.length;
     const sorted = complete && total ? total : item.sortedCount;
     const progress = (Number.isFinite(sorted) ? sorted : "—") + "/" + (total || "—");
     const status = item.reshipmentAt ? `🔴 Повторно: ${item.reshipmentOrderIds?.length ?? 0}` : complete ? "🟢" : "🟡";
-    const line = `${city.padEnd(cityWidth)}  ${day}  ${item.id.slice(-4)}  ${progress.padEnd(8)}  ${status}`;
-    if (table !== header && heading.length + table.length + line.length > 3900) {
-      append();
-      table = header;
-    }
-    table += "\n" + line;
-  }
-  append();
-  return parts;
+    return `${status} №${item.id.slice(-4)} · ${progress}`;
+  });
 }
 
 const formatElapsed = (milliseconds) => {
@@ -358,24 +366,10 @@ function scTableMessages(title, day, entries) {
     arrived: hasReachedSc(item),
     reship: Boolean(item.reshipmentAt),
   })).sort((a, b) => a.city.localeCompare(b.city, "ru", { sensitivity: "base" }) || a.arrived - b.arrived);
-  const cityWidth = Math.max(5, ...rows.map(row => row.city.length));
   const arrived = rows.filter(row => row.arrived).length;
-  const heading = `<b>📦 ${title}</b>\n✅ На СЦ ${arrived} из ${rows.length} · 🟡 Ждём ${rows.length - arrived}`;
-  const header = "Город".padEnd(cityWidth) + "  Дата   №      Шт  Ждём  На СЦ";
-  let table = header;
-  const parts = [];
-  const append = () => parts.push({ text: heading + "\n<pre>" + esc(table) + "</pre>", parseMode: "HTML" });
-  for (const row of rows) {
-    const status = row.arrived ? "      ✅" : "🟡";
-    const line = `${row.city.padEnd(cityWidth)}  ${formatDay(day)}  ${row.id}  ${row.count.padStart(3)}  ${status}${row.reship ? "  🔴 Повторная отгрузка" : ""}`;
-    if (table.length + line.length + heading.length > 3900 && table !== header) {
-      append();
-      table = header;
-    }
-    table += "\n" + line;
-  }
-  append();
-  return parts;
+  const heading = `<b>📦 ${title} · ${formatDay(day)}</b>\n✅ На СЦ ${arrived} из ${rows.length} · 🟡 Ждём ${rows.length - arrived}`;
+  return cityMessages(heading, rows, row =>
+    `${row.arrived ? "✅" : "🟡"} №${row.id} · ${row.count} шт.${row.reship ? " · 🔴 Повторная отгрузка" : ""}`);
 }
 
 const activeCampaigns = Object.values(campaigns).filter((c) =>
