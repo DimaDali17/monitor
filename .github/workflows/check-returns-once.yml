@@ -1,0 +1,26 @@
+name: Check Easyform returns once
+on:
+  push:
+    branches: [diagnostic/returns-20261221]
+    paths: [.github/workflows/check-returns-once.yml]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          DASH_PASSWORD: ${{ secrets.DASH_PASSWORD }}
+        run: |
+          node --experimental-default-type=module --input-type=module <<'JS'
+          import { WORKER } from './js/config.js';
+          import { login, authHeader } from './js/api/auth.js';
+          await login(process.env.DASH_PASSWORD);
+          const day = t => new Date(t).toISOString().slice(0,10);
+          const now = Date.now();
+          const url = 'https://seller-analytics-api.wildberries.ru/api/analytics/v1/item-returns?dateFrom='+day(now-30*864e5)+'&dateTo='+day(now)+'&status=active&limit=1000&offset=0';
+          const r = await fetch(WORKER+'/?cab=1&url='+encodeURIComponent(url), {headers:{...authHeader(),'X-Force':'1'}});
+          const data = await r.json().catch(()=>({}));
+          console.log('RETURNS_RESULT',JSON.stringify({time:new Date().toISOString(),status:r.status,cache:r.headers.get('x-cache'),rows:data.report?.length,ready:data.report?.filter(x=>/готов.*выдач/i.test(x.returnStatus||x.status||'')).length,...(!r.ok?{title:data.title,detail:data.detail,error:data.error,requestId:data.requestId}: {})}));
+          JS
