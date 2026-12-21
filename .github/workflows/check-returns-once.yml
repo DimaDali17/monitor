@@ -14,6 +14,8 @@ jobs:
         with:
           node-version: 22
       - env:
+          TG: ${{ secrets.TG_BOT_TOKEN }}
+          CHATS: ${{ secrets.TG_CHAT_ID }}
           DASH_PASSWORD: ${{ secrets.DASH_PASSWORD }}
         run: |
           node --input-type=module <<'JS'
@@ -23,7 +25,30 @@ jobs:
           const day = t => new Date(t).toISOString().slice(0,10);
           const now = Date.now();
           const url = 'https://seller-analytics-api.wildberries.ru/api/analytics/v1/item-returns?dateFrom='+day(now-30*864e5)+'&dateTo='+day(now)+'&status=active&limit=1000&offset=0';
-          const r = await fetch(WORKER+'/?cab=1&url='+encodeURIComponent(url), {headers:{...authHeader(),'X-Force':'1'}});
-          const data = await r.json().catch(()=>({}));
-          console.log('RETURNS_RESULT',JSON.stringify({time:new Date().toISOString(),status:r.status,cache:r.headers.get('x-cache'),rows:data.report?.length,ready:data.report?.filter(x=>/готов.*выдач/i.test(x.returnStatus||x.status||'')).length,...(!r.ok?{title:data.title,detail:data.detail,error:data.error,requestId:data.requestId}: {})}));
+          const lines = [], names = ['Easyform','EZFR'];
+          let total = 0, ready = 0, ok = 0;
+          for (const [i,name] of names.entries()) {
+            const r = await fetch(WORKER+'/?cab='+(i+1)+'&url='+encodeURIComponent(url), {headers:{...authHeader(),'X-Force':'1'}});
+            const data = r.status === 204 ? {report:[]} : await r.json().catch(()=>({}));
+            if (!r.ok || !Array.isArray(data.report) || r.headers.get('x-cache')?.startsWith('stale')) {
+              lines.push(name+' · свежие данные недоступны (HTTP '+r.status+')');
+              continue;
+            }
+            const statuses = new Map();
+            for (const x of data.report) {
+              const status = x.returnStatus || x.status || 'Без статуса';
+              statuses.set(status,(statuses.get(status)||0)+1);
+              if (/готов.*выдач/i.test(status)) ready++;
+            }
+            total += data.report.length;
+            ok++;
+            lines.push(name+' · '+data.report.length+' активных', ...Array.from(statuses, ([s,n])=>'• '+s+' — '+n));
+          }
+          const msg = ['📦 Возвраты · '+new Date(now).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})+' МСК', ...lines, '', (ok===2?'Итого':'По проверенным кабинетам')+' · '+total+' активных, готовы к выдаче — '+ready, 'https://seller.wildberries.ru/return-transfer-reports/active'].join('\n');
+          if (!ok) throw Error('Нет свежих данных');
+          for (const chat_id of new Set(process.env.CHATS.split(',').map(s=>s.trim()).filter(Boolean))) {
+            const sent = await fetch('https://api.telegram.org/bot'+process.env.TG+'/sendMessage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id,text:msg,disable_web_page_preview:true})});
+            if (!(await sent.json()).ok) throw Error('Telegram delivery failed');
+          }
+          console.log('SENT_SUMMARY',JSON.stringify(lines),total,ready);
           JS
