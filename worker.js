@@ -729,6 +729,14 @@ async function returnArticlesByNm(env, cab, returns, from) {
   return articles;
 }
 
+async function persistentReturnFailure(kv, cab) {
+  if (!kv) return true;
+  const key = `returns:transient:${cab}`;
+  const count = Number(await kv.get(key) || 0) + 1;
+  await kv.put(key, String(count), { expirationTtl: 3600 });
+  return count >= 3;
+}
+
 async function returnsAlert(env, mode) {
   if (!env.TG_BOT_TOKEN || !env.TG_CHAT_ID) return;
   const isoD = (d) => d.toISOString().slice(0, 10);
@@ -758,17 +766,33 @@ async function returnsAlert(env, mode) {
         headers: { Authorization: String(key).replace(/^Bearer\s+/i, ""), "User-Agent": "EasyFormDash/5.2" },
       });
       if (r.status === 204) items = [];
-      else if (r.ok) { const d = await r.json(); items = d.report || []; }
+      else if (r.ok) {
+        const data = await r.json();
+        if (!Array.isArray(data.report)) throw new Error("Invalid returns report");
+        items = data.report;
+      }
       else {
         const message = r.status === 522 ? "WB не ответил вовремя (522)" : `WB ответил ${r.status}`;
-        await addError(cab, r.status, message);
+        if (r.status >= 500) {
+          console.warn("WB returns upstream error", cab, r.status, r.headers.get("x-request-id"));
+          if (await persistentReturnFailure(env.RETURNS_KV, cab)) {
+            await addError(cab, "transient", `${message} · несколько проверок подряд без ответа с данными`);
+          }
+        } else {
+          await addError(cab, r.status, message);
+        }
         continue;
       }
     } catch (e) {
-      await addError(cab, "request", "не удалось получить ответ WB");
+      if (await persistentReturnFailure(env.RETURNS_KV, cab)) {
+        await addError(cab, "transient", "несколько проверок подряд без корректного отчёта WB");
+      }
       continue;
     }
 
+    if (env.RETURNS_KV && await env.RETURNS_KV.get(`returns:transient:${cab}`)) {
+      await env.RETURNS_KV.delete(`returns:transient:${cab}`);
+    }
     const ready = items.filter((x) => /готов.*выдач/i.test(x.returnStatus || x.status || ""));
     if (mode === "new") {
       if (!env.RETURNS_KV) continue;                 /* без памяти «новые» не определить — только сводки */
