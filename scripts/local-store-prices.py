@@ -59,6 +59,7 @@ def publish(snapshot):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         def git(*args):
             return subprocess.run(["git", *args], cwd=tmp, check=True, capture_output=True,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                   env={**os.environ,"GIT_TERMINAL_PROMPT":"0","GCM_INTERACTIVE":"never"},timeout=120).stdout
         git("init","-b","store-prices")
         git("remote","add","origin",repo)
