@@ -22,33 +22,32 @@ jobs:
           import { WORKER } from './js/config.js';
           import { login, authHeader } from './js/api/auth.js';
           await login(process.env.DASH_PASSWORD);
-          const day = t => new Date(t).toISOString().slice(0,10);
-          const now = Date.now();
-          const url = 'https://seller-analytics-api.wildberries.ru/api/analytics/v1/item-returns?dateFrom='+day(now-30*864e5)+'&dateTo='+day(now)+'&status=active&limit=1000&offset=0';
-          const lines = [], names = ['Easyform','EZFR'];
-          let total = 0, ready = 0, ok = 0;
-          for (const [i,name] of names.entries()) {
-            const r = await fetch(WORKER+'/?cab='+(i+1)+'&url='+encodeURIComponent(url), {headers:{...authHeader(),'X-Force':'1'}});
-            const data = r.status === 204 ? {report:[]} : await r.json().catch(()=>({}));
-            if (!r.ok || !Array.isArray(data.report) || r.headers.get('x-cache')?.startsWith('stale')) {
-              lines.push(name+' · свежие данные недоступны (HTTP '+r.status+')');
-              continue;
+          const { readFile } = await import('node:fs/promises');
+          const source = await readFile('worker.js','utf8');
+          const { returnsAlert } = await import('data:text/javascript;base64,'+Buffer.from(source+'\nexport { returnsAlert };').toString('base64'));
+          const request = globalThis.fetch;
+          let sent = false;
+          let checked = 0;
+          let ready = 0;
+          globalThis.fetch = async (target, options) => {
+            if (new URL(target).hostname === 'api.telegram.org') {
+              if (checked !== 2) throw Error('Incomplete report');
+              const response = await request(target, options);
+              if (!response.ok) throw Error('Telegram delivery failed');
+              sent = true;
+              return response;
             }
-            const statuses = new Map();
-            for (const x of data.report) {
-              const status = x.returnStatus || x.status || 'Без статуса';
-              statuses.set(status,(statuses.get(status)||0)+1);
-              if (/готов.*выдач/i.test(status)) ready++;
+            const cab = new Headers(options.headers).get('authorization');
+            if (!['1','2'].includes(cab)) throw Error('Unknown cabinet');
+            const r = await request(WORKER+'/?cab='+cab+'&url='+encodeURIComponent(target), {...options,headers:{...authHeader(),'Content-Type':'application/json','X-Force':'1'}});
+            if (target.includes('/item-returns') && r.ok && !r.headers.get('x-cache')?.startsWith('stale')) {
+              const rows = r.status === 204 ? [] : (await r.clone().json()).report;
+              ready += rows.filter(x=>/готов.*выдач/i.test(x.returnStatus||x.status||'')).length;
+              checked++;
             }
-            total += data.report.length;
-            ok++;
-            lines.push(name+' · '+data.report.length+' активных', ...Array.from(statuses, ([s,n])=>'• '+s+' — '+n));
-          }
-          const msg = ['📦 Возвраты · '+new Date(now).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})+' МСК', ...lines, '', (ok===2?'Итого':'По проверенным кабинетам')+' · '+total+' активных, готовы к выдаче — '+ready, 'https://seller.wildberries.ru/return-transfer-reports/active'].join('\n');
-          if (!ok) throw Error('Нет свежих данных');
-          for (const chat_id of new Set(process.env.CHATS.split(',').map(s=>s.trim()).filter(Boolean))) {
-            const sent = await fetch('https://api.telegram.org/bot'+process.env.TG+'/sendMessage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id,text:msg,disable_web_page_preview:true})});
-            if (!(await sent.json()).ok) throw Error('Telegram delivery failed');
-          }
-          console.log('SENT_SUMMARY',JSON.stringify(lines),total,ready);
+            return r;
+          };
+          await returnsAlert({TG_BOT_TOKEN:process.env.TG,TG_CHAT_ID:process.env.CHATS,WB_ANAL_KEY_1:'1',WB_ANAL_KEY_2:'2'},'full');
+          console.log('READY_DELIVERY',ready,sent);
+          if (!sent) throw Error('No message delivered');
           JS
