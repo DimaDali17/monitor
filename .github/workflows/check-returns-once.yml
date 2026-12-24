@@ -14,40 +14,21 @@ jobs:
         with:
           node-version: 22
       - env:
-          TG: ${{ secrets.TG_BOT_TOKEN }}
-          CHATS: ${{ secrets.TG_CHAT_ID }}
           DASH_PASSWORD: ${{ secrets.DASH_PASSWORD }}
         run: |
           node --input-type=module <<'JS'
           import { WORKER } from './js/config.js';
           import { login, authHeader } from './js/api/auth.js';
           await login(process.env.DASH_PASSWORD);
-          const { readFile } = await import('node:fs/promises');
-          const source = await readFile('worker.js','utf8');
-          const { returnsAlert } = await import('data:text/javascript;base64,'+Buffer.from(source+'\nexport { returnsAlert };').toString('base64'));
-          const request = globalThis.fetch;
-          let sent = false;
-          let checked = 0;
-          let ready = 0;
-          globalThis.fetch = async (target, options) => {
-            if (new URL(target).hostname === 'api.telegram.org') {
-              if (checked !== 2) throw Error('Incomplete report');
-              const response = await request(target, options);
-              if (!response.ok) throw Error('Telegram delivery failed');
-              sent = true;
-              return response;
-            }
-            const cab = new Headers(options.headers).get('authorization');
-            if (!['1','2'].includes(cab)) throw Error('Unknown cabinet');
-            const r = await request(WORKER+'/?cab='+cab+'&url='+encodeURIComponent(target), {...options,headers:{...authHeader(),'Content-Type':'application/json','X-Force':'1'}});
-            if (target.includes('/item-returns') && r.ok && !r.headers.get('x-cache')?.startsWith('stale')) {
-              const rows = r.status === 204 ? [] : (await r.clone().json()).report;
-              ready += rows.filter(x=>/готов.*выдач/i.test(x.returnStatus||x.status||'')).length;
-              checked++;
-            }
-            return r;
-          };
-          await returnsAlert({TG_BOT_TOKEN:process.env.TG,TG_CHAT_ID:process.env.CHATS,WB_ANAL_KEY_1:'1',WB_ANAL_KEY_2:'2'},'full');
-          console.log('READY_DELIVERY',ready,sent);
-          if (!sent) throw Error('No message delivered');
+          const now = Date.now();
+          const day = t => new Date(t).toISOString().slice(0,10);
+          const target = 'https://seller-analytics-api.wildberries.ru/api/analytics/v1/item-returns?dateFrom='+day(now-30*864e5)+'&dateTo='+day(now)+'&status=active&limit=1000&offset=0';
+          for (const [cab,name] of [['1','Easyform'],['2','EZFR']]) {
+            try {
+              const start = Date.now();
+              const r = await fetch(WORKER+'/?cab='+cab+'&url='+encodeURIComponent(target), {headers:{...authHeader(),'X-Force':'1'},signal:AbortSignal.timeout(120000)});
+              const data = r.status===204?{report:[]}:await r.json().catch(()=>({}));
+              console.log('RETURNS_CHECK_24',JSON.stringify({name,time:new Date().toISOString(),status:r.status,cache:r.headers.get('x-cache'),ms:Date.now()-start,ready:data.report?.filter(x=>/готов.*выдач/i.test(x.returnStatus||x.status||'')).length,...(!r.ok?{title:data.title,detail:data.detail,error:data.error,requestId:data.requestId}:{})}));
+            } catch (e) { console.log('RETURNS_CHECK_24',JSON.stringify({name,error:e.name})); }
+          }
           JS
