@@ -49,7 +49,7 @@ export function deficitSummary(n) {
   const vm = VM[n];
   if (!vm) return null;
 
-  let wb = 0, sgp = 0, orders = 0;
+  let wb = 0, sgp = 0, ff = 0, orders = 0;
   const selectedOrders = demandMap(vm, n);
   const periodDays = DP[n] || 7;
   const seen = new Set();
@@ -61,17 +61,19 @@ export function deficitSummary(n) {
     if (!seen.has(v.art)) {
       seen.add(v.art);
       artList.push(v.art);
-      sgp += getStocksForArt(v.art).sgp;
+      const ready = getStocksForArt(v.art);
+      sgp += ready.sgp;
+      ff += ready.ff;
     }
   }
   /* Сырьё — каждый физический пул один раз (общий пул не задваиваем) */
   const raw = dedupRawTotal(artList);
 
-  const total = wb + sgp + raw;
+  const total = wb + sgp + ff + raw;
   const drDay = orders / periodDays;
   const need30 = Math.round(drDay * 30);
 
-  return { wb, sgp, raw, total, drDay: Math.round(drDay), need30, balance: total - need30, periodDays };
+  return { wb, sgp, ff, raw, total, drDay: Math.round(drDay), need30, balance: total - need30, periodDays };
 }
 
 export function demandPeriodTog(n) {
@@ -87,7 +89,7 @@ export function deficitSummaryHTML(n) {
   return s ? `<div class="mg" style="grid-template-columns:repeat(4,1fr);margin-bottom:10px">
     <div class="mc" style="border-top:3px solid var(--ink)">
       <div class="ml">Общий сток</div><div class="mv">${s.total.toLocaleString("ru")}</div>
-      <div class="md" style="font-size:10px;color:var(--ink3)">FBW ${s.wb} · СГП ${s.sgp} · Сырьё ${s.raw}</div>
+      <div class="md" style="font-size:10px;color:var(--ink3)">FBW ${s.wb} · СГП ${s.sgp} · ФФ ${s.ff} · Сырьё ${s.raw}</div>
     </div>
     <div class="mc" style="border-top:3px solid var(--green)">
       <div class="ml">Заказов в день (${s.periodDays}д)</div><div class="mv g">${s.drDay}</div>
@@ -121,7 +123,7 @@ export function deficitHTML(n) {
     </div>
     <div style="font-size:10px;color:var(--ink3);margin-bottom:8px;display:flex;gap:14px;flex-wrap:wrap">
       <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#A06820;margin-right:3px;vertical-align:middle"></span>FBW — остаток на складах WB (маркетплейс)</span>
-      <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#5B3FA0;margin-right:3px;vertical-align:middle"></span>СГП — готовая продукция</span>
+      <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#5B3FA0;margin-right:3px;vertical-align:middle"></span>СГП — готовая продукция</span><span>📦 ФФ — фулфилмент</span>
       <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#8B4513;margin-right:3px;vertical-align:middle"></span>Сырьё — полуфабрикаты</span>
       <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#6A1B9A;border:1px dashed #CE93D8;margin-right:3px;vertical-align:middle"></span>FBS — остаток на складе продавца, справочно (в общий сток не входит)</span>
       <span><b>пул</b> — общее сырьё на несколько артикулов, показано у первого (остальным «—»)</span>
@@ -138,7 +140,7 @@ export function rawModeTog(n) {
   const split = `<span class="ctog" style="margin-left:6px" data-tip="Как делить общий пул сырья между артикулами: Пул — весь на первом артикуле; Пропорции — по долям наборов; Инвентаризация — по последнему факту (настройки в js/rawSplit.js). Действует на все таблицы">
     ${Object.entries(RAW_SPLIT_TEXT).map(([k, t]) => `<button class="${sm === k ? "on" : ""}" onclick="App.setRawSplit('${k}')">${k === "pool" ? "Сырьё: " : ""}${t}</button>`).join("")}
   </span>`;
-  return split + `<span class="ctog" data-tip="Запас дней «Общий×» и «ВБ сезон»: с сырьём (FBW+СГП+Сырьё) или без сырья — только готовое (FBW+СГП)">
+  return split + `<span class="ctog" data-tip="Запас дней «Общий×» и «ВБ сезон»: с сырьём (FBW+СГП+ФФ+Сырьё) или без сырья — только готовое (FBW+СГП+ФФ)">
     <button class="${on ? "on" : ""}" onclick="App.setRawD(${n},true)">С сырьём</button>
     <button class="${on ? "" : "on"}" onclick="App.setRawD(${n},false)">Без сырья</button>
   </span>`;
@@ -265,7 +267,7 @@ function seasonalDays(season, stk, buyrate, dailyOrders, today, info) {
   return rem > 0 ? Infinity : Math.round(d);
 }
 function fbsOverMark(fbs, base) {
-  return `<span style="color:#B3261E;font-weight:700;cursor:help" data-tip="FBS-остаток (${fbs}) больше, чем СГП+Сырьё (${base}) — возможно, остаток FBS на WB завышен">❗</span>`;
+  return `<span style="color:#B3261E;font-weight:700;cursor:help" data-tip="FBS-остаток (${fbs}) больше, чем СГП+ФФ+Сырьё (${base}) — возможно, остаток FBS на WB завышен">❗</span>`;
 }
 function fmtSeason(d, info) {
   if (d == null) return "—";
@@ -364,14 +366,14 @@ export function defTbl(n, opts) {
   }
 
   /* Размеры, которых нет в стоках WB, но есть в СГП/сырье */
-  for (const [mapKey] of Object.entries(sheets.map)) {
+  for (const [mapKey] of Object.entries({...sheets.map,...sheets.ff})) {
     const [wbArt, wbSz] = mapKey.split(";");
     const artName = Object.keys(byArt).find((a) => nk(a) === wbArt);
     if (!artName) continue;
     const g = byArt[artName];
     if (g.sizes.some((s) => nk(s.sz) === wbSz)) continue;
-    const { sgp, raw } = getStocksForSz(artName, wbSz);
-    if (sgp > 0 || raw > 0) {
+    const { sgp, ff, raw } = getStocksForSz(artName, wbSz);
+    if (sgp > 0 || ff > 0 || raw > 0) {
       g.sizes.push({ art: artName, sz: wbSz, name: g.name, total: 0, wh: {}, o7: 0, msk: 0 });
     }
   }
@@ -398,8 +400,8 @@ export function defTbl(n, opts) {
   /* Расчёт по артикулам */
   const rows = Object.entries(byArt).map(([art, g]) => {
     const br = getBuyrate(art);
-    const { sgp, raw } = getStocksForArt(art);
-    const total = g.stk + sgp + raw;
+    const { sgp, ff, raw } = getStocksForArt(art);
+    const total = g.stk + sgp + ff + raw;
     const dr = g.o7 / periodDays;
     const need = Math.round(dr * 30);
     const effDr = dr * br.val;
@@ -407,21 +409,21 @@ export function defTbl(n, opts) {
     const dWb = effDr > 0 ? Math.round(g.stk / effDr) : null;
     const dFbs = effDr > 0 ? Math.round(fbsArt / effDr) : null;
     const dStock = effDr > 0 ? Math.round((g.stk + fbsArt) / effDr) : null;   /* ВБ + FBS вместе */
-    /* FBS завышен относительно СГП+Сырьё (только WB — у Ozon нет справочника).
+    /* FBS завышен относительно СГП+ФФ+Сырьё (только WB — у Ozon нет справочника).
        Сырьё — всего пула: у «спутника» пула в колонке «—», но сырьё у него есть. */
-    const srcArt = sgp + dedupRawTotal(poolMates(art));
+    const srcArt = sgp + ff + dedupRawTotal(poolMates(art));
     const fbsOver = !vm.isOz && fbsArt > srcArt;
     const dA = dPeriod[art.toLowerCase()] || zeroPeriod;
     const sInfo = {}, sInfoNoRaw = {};
-    const dSeason = seasonalDays(artSeason(art), total, br.val, dA, today, sInfo);              /* сезон от ОБЩЕГО остатка (ВБ+СГП+Сырьё) */
-    const dSeasonNoRaw = seasonalDays(artSeason(art), g.stk + sgp, br.val, dA, today, sInfoNoRaw);  /* сезон без сырья (ВБ+СГП) */
+    const dSeason = seasonalDays(artSeason(art), total, br.val, dA, today, sInfo);              /* сезон от ОБЩЕГО остатка (ВБ+СГП+ФФ+Сырьё) */
+    const dSeasonNoRaw = seasonalDays(artSeason(art), g.stk + sgp + ff, br.val, dA, today, sInfoNoRaw);  /* сезон без сырья (ВБ+СГП+ФФ) */
     return {
-      art, name: g.name, sizes: g.sizes, br, sgp, raw, total, need, dr,
+      art, name: g.name, sizes: g.sizes, br, sgp, ff, raw, total, need, dr,
       msk: g.msk, stk: g.stk, o7: g.o7,
       def: Math.max(0, need - total),
       dWb, dFbs, dStock, dSeason, dSeasonNoRaw, sInfo, sInfoNoRaw, fbsArt, fbsOver, srcArt,
       dAll: effDr > 0 ? Math.round(total / effDr) : null,
-      dNoRaw: effDr > 0 ? Math.round((g.stk + sgp) / effDr) : null,
+      dNoRaw: effDr > 0 ? Math.round((g.stk + sgp + ff) / effDr) : null,
       dMsk: effDr > 0 ? Math.round(g.msk / effDr) : null,
       sev: dWb == null ? 99999 : dWb,
     };
@@ -450,13 +452,13 @@ export function defTbl(n, opts) {
   const withRaw = DRW[n];
   const pickAll = (r) => (withRaw ? r.dAll : r.dNoRaw);
   const pickSeason = (r) => (withRaw ? r.dSeason : r.dSeasonNoRaw);
-  const baseTxt = withRaw ? "ВБ + СГП + Сырьё" : "ВБ + СГП (без сырья)";
+  const baseTxt = withRaw ? "ВБ + СГП + ФФ + Сырьё" : "ВБ + СГП + ФФ (без сырья)";
 
   const head = `<tr>
     <th rowspan="2" data-sort style="text-align:left;vertical-align:middle;background:var(--bg3)"
         onclick="App.sortD(${n},'art')" data-tip="Артикул WB. Клик — сортировка">Артикул${arrow("art")}</th>
     <th colspan="2" class="th-group thg-wb">📦 Склад FBW · FBS</th>
-    <th class="th-group thg-sgp">🏭 СГП</th>
+    <th class="th-group thg-sgp">🏭 СГП</th><th class="th-group thg-sgp">📦 ФФ</th>
     <th class="th-group thg-raw">🧵 Сырьё</th>
     <th class="th-group thg-total" style="border-right:2px solid #C7BFB0">📊 Общий</th>
     <th colspan="3" class="th-group thg-need">📈 Потребность</th>
@@ -467,8 +469,9 @@ export function defTbl(n, opts) {
     ${TH("stk", "FBW", "Остаток на складах Wildberries (FBW)", "th-wb")}
     ${THF("FBS", "Остатки на вашем FBS-складе (marketplace-api /api/v3/stocks). Справочно, в общий сток не входит", "th-wb")}
     ${THF("СГП", "Готовая продукция — лист Остатки сводная new, артикулы с префиксом «СГП »", "th-sgp")}
+    ${THF("ФФ", "Готовый товар у фулфилмента · строки «ФФ »", "th-sgp")}
     ${THF("Сырьё", "Полуфабрикаты — лист Остатки сводная new. Общий пул сырья на несколько артикулов ВБ показан у первого (наименьший номер), остальным «—». Nobrand суммируется", "th-raw")}
-    <th class="th-total" style="text-align:center;border-right:2px solid #C7BFB0" data-tip="ВБ + СГП + Сырьё">Общий</th>
+    <th class="th-total" style="text-align:center;border-right:2px solid #C7BFB0" data-tip="ВБ + СГП + ФФ + Сырьё">Общий</th>
     ${TH("o7", "Зак/день", `Среднее число заказов в день за ${periodDays} полных дней до сегодняшнего`, "th-need")}
     ${THF("Мес. потр.", "Потребность на 30 дней при текущем темпе заказов", "th-need")}
     ${THF("Доля", "Доля размера в заказах артикула / доля артикула в общих заказах", "th-need")}
@@ -502,6 +505,7 @@ export function defTbl(n, opts) {
       <td class="${qc(r.stk, 20)}" style="text-align:center;font-size:14px">${r.stk}</td>
       <td class="td-ref" style="text-align:center" data-tip="${fbsWhTip(fbsWhByArt[r.art.toLowerCase()])}">${r.fbsArt || "—"}${r.fbsOver ? fbsOverMark(r.fbsArt, r.srcArt) : ""}</td>
       <td class="${qc(r.sgp, 20)}" style="text-align:center">${r.sgp || "—"}</td>
+      <td class="${qc(r.ff, 20)}" style="text-align:center">${r.ff || "—"}</td>
       <td class="${qc(r.raw, 20)}" style="text-align:center">${rawCell}</td>
       <td class="${qc(r.total, 30)}" style="text-align:center;font-size:14px;font-weight:700;border-right:2px solid #C7BFB0">${r.total}</td>
       <td style="text-align:center;font-weight:600">${Math.round(r.dr)}</td>
@@ -518,8 +522,8 @@ export function defTbl(n, opts) {
     if (!open) continue;
 
     for (const s of [...r.sizes].sort((x, y) => szCmp(x.sz, y.sz))) {
-      const { sgp, raw } = getStocksForSz(r.art, s.sz);
-      const total = s.total + sgp + raw;
+      const { sgp, ff, raw } = getStocksForSz(r.art, s.sz);
+      const total = s.total + sgp + ff + raw;
       const dr = s.o7 / periodDays;
       const need = Math.round(dr * 30);
       const def = Math.max(0, need - total);
@@ -528,7 +532,7 @@ export function defTbl(n, opts) {
       const fbsSz = fbsMap[r.art + " · " + s.sz] || 0;
       const dStockSz = eff > 0 ? Math.round((s.total + fbsSz) / eff) : null;
       /* «ВБ сезон» размера: та же сезонная кривая артикула, но факт недель и остаток — по размеру */
-      const stkSz = withRaw ? total : s.total + sgp;
+      const stkSz = withRaw ? total : s.total + sgp + ff;
       const sInfoSz = {};
       const dSeasonSz = seasonalDays(artSeason(r.art), stkSz, r.br.val, dPeriodSz[szKey(r.art, s.sz)] || zeroPeriod, today, sInfoSz);
       const rawCellSz = raw
@@ -538,8 +542,9 @@ export function defTbl(n, opts) {
       trs += `<tr class="sz-row">
         <td style="padding-left:28px;font-weight:600">${esc(s.sz)}</td>
         <td class="${qc(s.total, 10)}" style="text-align:center;font-weight:600">${s.total}</td>
-        <td class="td-ref" style="text-align:center;font-size:11px" data-tip="${fbsWhTip(fbsCells[r.art + " · " + s.sz])}">${(fbsMap[r.art + " · " + s.sz] || 0) ? (fbsMap[r.art + " · " + s.sz] + (!vm.isOz && (fbsMap[r.art + " · " + s.sz] || 0) > sgp + rawPoolForSz(poolMates(r.art), s.sz) ? fbsOverMark(fbsMap[r.art + " · " + s.sz], sgp + rawPoolForSz(poolMates(r.art), s.sz)) : "")) : "—"}</td>
+        <td class="td-ref" style="text-align:center;font-size:11px" data-tip="${fbsWhTip(fbsCells[r.art + " · " + s.sz])}">${(fbsMap[r.art + " · " + s.sz] || 0) ? (fbsMap[r.art + " · " + s.sz] + (!vm.isOz && (fbsMap[r.art + " · " + s.sz] || 0) > sgp + ff + rawPoolForSz(poolMates(r.art), s.sz) ? fbsOverMark(fbsMap[r.art + " · " + s.sz], sgp + ff + rawPoolForSz(poolMates(r.art), s.sz)) : "")) : "—"}</td>
         <td class="${qc(sgp, 10)}" style="text-align:center;font-size:11px;color:var(--sgp)">${sgp || "—"}</td>
+        <td class="${qc(ff, 10)}" style="text-align:center;font-size:11px;color:var(--sgp)">${ff || "—"}</td>
         <td class="${qc(raw, 10)}" style="text-align:center;font-size:11px;color:var(--raw)">${rawCellSz}</td>
         <td class="${qc(total, 15)}" style="text-align:center;font-weight:600;border-right:2px solid #C7BFB0">${total}</td>
         <td style="text-align:center;font-size:11px">${Math.round(dr)}</td>
@@ -549,16 +554,16 @@ export function defTbl(n, opts) {
         <td style="border-right:2px solid #C7BFB0">${statusCell(dStockSz, dSeasonSz, true)}</td>
         <td style="text-align:center;font-size:11px">${fmtDays(dWb)}</td>
         <td class="td-ref" style="text-align:center;font-size:11px">${fmtDays(eff > 0 ? Math.round((fbsMap[r.art + " · " + s.sz] || 0) / eff) : null)}</td>
-        <td style="text-align:center;font-size:11px">${fmtDays(eff > 0 ? Math.round((withRaw ? total : s.total + sgp) / eff) : null)}</td>
+        <td style="text-align:center;font-size:11px">${fmtDays(eff > 0 ? Math.round((withRaw ? total : s.total + sgp + ff) / eff) : null)}</td>
         <td style="text-align:center;font-size:11px;font-weight:600">${fmtSeason(dSeasonSz, sInfoSz)}</td>
       </tr>`;
     }
   }
 
   const more = rows.length > LIM
-    ? `<tr class="er"><td class="stick" colspan="15"><button class="eb" onclick="App.togExD(${n})">${EXD[n] ? "▲ Свернуть" : "▼ Все " + rows.length + " артикулов"}</button></td></tr>`
+    ? `<tr class="er"><td class="stick" colspan="16"><button class="eb" onclick="App.togExD(${n})">${EXD[n] ? "▲ Свернуть" : "▼ Все " + rows.length + " артикулов"}</button></td></tr>`
     : "";
 
-  return `<table><thead>${head}</thead><tbody>${trs || '<tr><td class="em" colspan="15">Нет данных</td></tr>'}${more}</tbody></table>`;
+  return `<table><thead>${head}</thead><tbody>${trs || '<tr><td class="em" colspan="16">Нет данных</td></tr>'}${more}</tbody></table>`;
 }
 

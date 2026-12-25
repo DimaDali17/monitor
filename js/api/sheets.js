@@ -47,6 +47,7 @@ function colorHex(raw) {
   return COLOR_MAP[k] || null;
 }
 
+const FF_RE = /^ФФ\s+/i;
 const SGP_RE = /^[СC]ГП\s+/i;   /* «С» в «СГП» — русская или английская */
 
 /* Число в конце артикула (…num1 → 1). Нет числа → в конец очереди. */
@@ -162,6 +163,7 @@ export const sheets = {
   error: null,      /* текст ошибки, если справочники не загрузились */
   warn: null,       /* не критично: номенклатура ИП2 не загрузилась (группы EZFR пустые) */
   buyrate: {},      /* artLower → 0..1 */
+  ff: {}, ffByArt: {},
   sgp: {},          /* "wbArt;wbSz(norm)" → шт */
   raw: {},          /* "artPr;szPr(norm)" → шт */
   map: {},          /* "wbArt;wbSz" → [{artPr, szPr}] */
@@ -247,7 +249,7 @@ export function loadExternal() {
         }))
       );
 
-      sheets.buyrate = {}; sheets.sgp = {}; sheets.raw = {}; sheets.map = {}; sheets.artDisplay = {}; sheets.setByRawKey = {}; sheets.rawPrimaryForce = {}; sheets.nomen = {}; sheets.seasonWk = { winter: {}, summer: {} };
+      sheets.buyrate = {}; sheets.ff = {}; sheets.sgp = {}; sheets.raw = {}; sheets.map = {}; sheets.artDisplay = {}; sheets.setByRawKey = {}; sheets.rawPrimaryForce = {}; sheets.nomen = {}; sheets.seasonWk = { winter: {}, summer: {} };
       buyrateCache.clear();
 
       /* Выкупаемость */
@@ -349,18 +351,20 @@ export function loadExternal() {
       });
 
       /* Остатки сводная: сырьё + СГП в одном листе.
-         «СГП …» → готовая продукция; остальное → сырьё (nobrand дублируем). */
+         «СГП …» и «ФФ …» → готовая продукция; остальное → сырьё (nobrand дублируем). */
       parseCSV(rR).forEach((row) => {
         const art = row["Арт производ"] || "";
         const sz = row["Размер"] || "";
         const qty = parseInt(row["Остаток"] || row["SUM из Штук"] || "0", 10) || 0;
         if (!art) return;
 
-        if (SGP_RE.test(art)) {
-          const wbArt = art.replace(SGP_RE, "").trim();
+        const prefix = FF_RE.test(art) ? FF_RE : SGP_RE;
+        if (prefix.test(art)) {
+          const wbArt = art.replace(prefix, "").trim();
           if (!wbArt || !qty) return;
           const k = wbArt.toLowerCase().replace(LAT_RE, latCh) + ";" + normSz(sz).toLowerCase().replace(LAT_RE, latCh);
-          sheets.sgp[k] = (sheets.sgp[k] || 0) + qty;
+          const stock = prefix === FF_RE ? sheets.ff : sheets.sgp;
+          stock[k] = (stock[k] || 0) + qty;
           return;
         }
 
@@ -418,6 +422,11 @@ function rawSets(rk) {
 
 /* Индексы. Порядок: связи артикул↔пул → главный пула → остаток на главного. */
 function buildIndexes() {
+  sheets.ffByArt = {};
+  for (const [key, qty] of Object.entries(sheets.ff)) {
+    const art = key.split(";")[0];
+    sheets.ffByArt[art] = (sheets.ffByArt[art] || 0) + qty;
+  }
   sheets.sgpByArt = {};
   sheets.rawByArt = {};
   sheets.rawKeysByArt = {};
@@ -521,19 +530,19 @@ export function getStocksForSz(wbArt, wbSz) {
     if (pr && pr !== ka) continue; /* пул — у главного (в пределах кабинета) */
     raw += rawSets(rk); /* в наборах */
   }
-  return { sgp, raw: Math.round(raw) };
+  return { sgp, ff: sheets.ff[ka + ";" + kzNorm] || 0, raw: Math.round(raw) };
 }
 
 export function getStocksForArt(wbArt) {
   const ka = (wbArt || "").toLowerCase().replace(LAT_RE, latCh);
-  if (!rawScope && rawMode === "pool") return { sgp: sheets.sgpByArt[ka] || 0, raw: sheets.rawByArt[ka] || 0 };
+  if (!rawScope && rawMode === "pool") return { ff: sheets.ffByArt[ka] || 0, sgp: sheets.sgpByArt[ka] || 0, raw: sheets.rawByArt[ka] || 0 };
   let raw = 0;
   for (const rk of sheets.rawKeysByArt[ka] || []) {
     const sh = rawShare(rk, ka);
     if (sh != null) raw += rawSets(rk) * sh;
     else if (effPrimary(rk) === ka) raw += rawSets(rk);
   }
-  return { sgp: sheets.sgpByArt[ka] || 0, raw: Math.round(raw) };
+  return { ff: sheets.ffByArt[ka] || 0, sgp: sheets.sgpByArt[ka] || 0, raw: Math.round(raw) };
 }
 
 /* Диагностика: из чего складывается «Сырьё» артикула. В консоли браузера:
