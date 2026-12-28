@@ -7,7 +7,7 @@ import {
 import { L1, L2, L3 } from "./logos.js";
 import { loadPass, login, logout as dropPass } from "./api/auth.js";
 import { loadExternal, rawSplitMode, setRawSplitMode } from "./api/sheets.js";
-import { loadPlan } from "./api/plan.js";
+import { loadPlan } from "./api/plan.js?v=reports1";
 import { loadAds } from "./api/ads.js";
 import { repaintDailyReview, setDailyReviewLevel } from "./render/daily-review.js";
 import { repaintAds, setAdPer, setAdRows, togAdQ, togAdQAll } from "./render/ads.js";
