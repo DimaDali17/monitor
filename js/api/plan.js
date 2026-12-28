@@ -1,3 +1,4 @@
+import { authHeader } from "./auth.js";
 import { CSV_PLAN, CSV_FACT_1, CSV_FACT_2 } from "../config.js";
 import { parseCSV } from "./sheets.js";
 import { PLAN_EXTRA } from "../planMap.js";
@@ -31,7 +32,7 @@ export function loadPlan() {
   inflight = (async () => {
     try {
       PLAN.seasonStart = seasonStart();
-      const get = (u) => fetch(u).then((r) => { if (!r.ok) throw new Error("таблица " + r.status); return r.text(); });
+      const get = (u) => fetch(u, u === CSV_PLAN ? {} : { headers: authHeader(), cache: "no-store", redirect: "error" }).then((r) => { if (!r.ok) throw new Error("таблица " + r.status); return r.text(); });
       const [tp, t1, t2] = await Promise.all([get(CSV_PLAN), get(CSV_FACT_1), get(CSV_FACT_2)]);
 
       /* План: колонки-месяцы вида «9/1/2025» — берём номер месяца (год в шапке не важен) */

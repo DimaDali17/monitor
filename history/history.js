@@ -39,14 +39,14 @@ async function load(){
     el('status').textContent='Загрузка Google Sheets…'
     const sources=[CSV_FACT_1,CSV_FACT_2,CSV_NOMEN,CSV_NOMEN_2]
     const reports=await Promise.all(sources.map(async (source,index)=>{
-      const response=await fetch(source,{cache:'no-store',signal:AbortSignal.timeout(30000)})
-      if(!response.ok)throw Error('Google Sheets')
+      const response=await fetch(source,{...(index<2 ? {headers:authHeader(),redirect:'error'} : {}),cache:'no-store',signal:AbortSignal.timeout(60000)})
+      if(!response.ok)throw Error(index<2?'Cloudflare':'Google Sheets')
       const csv=await response.text()
       return index<2?parse(csv,index+1):catalog(csv)
     }))
     data=reports.slice(0,2).flat()
     classify(reports.slice(2))
-    el('status').textContent='Google Sheets · '+new Date().toLocaleTimeString('ru-RU')
+    el('status').textContent='Cloudflare · '+new Date().toLocaleTimeString('ru-RU')
     init()
   }catch{
     if(el('dashboard').hidden){
