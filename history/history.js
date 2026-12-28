@@ -13,10 +13,11 @@ function parse(csv, cabinet){
     const fields=line.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(s=>s.replace(/^"|"$/g,'').trim())
     const [day,month,year]=fields[2].split('.').map(Number)
     const date=iso(new Date(Date.UTC(year,month-1,day)))
-    const qty=Number(fields[6])
+    const buys=Number(fields[4].replace(/\s/g,''))
+    const qty=Number(fields[6].replace(/\s/g,''))
     const cents=Math.round(Number(fields[7].replace(/\s/g,'').replace(',','.'))*100)
-    if(fields.length!==8 || !Number.isFinite(qty+cents)) throw Error('Данные отчёта')
-    return {date,sku:fields[3]||'Без артикула',ip:cabinet,qty,cents}
+    if(fields.length!==8 || !Number.isFinite(qty+cents+buys)) throw Error('Данные отчёта')
+    return {date,sku:fields[3]||'Без артикула',ip:cabinet,qty,cents,buys}
   })
 }
 
@@ -180,8 +181,9 @@ function options(){
   render()
 }
 function add(map,key,row){
-  if(!map.has(key))map.set(key,{qty:0,cents:0})
+  if(!map.has(key))map.set(key,{qty:0,cents:0,buys:0})
   const item=map.get(key)
+  item.buys+=row.buys
   item.qty+=row.qty
   item.cents+=row.cents
 }
@@ -219,18 +221,28 @@ function structure(ranked,total,paint){
 function plot(series,step,start,end,ranked,paint){
   const keys=el('keys')
   const host=el('timeline')
+  host.closest('.trend').style.removeProperty('--chart-width')
   keys.replaceChildren()
   host.replaceChildren()
-  if(!ranked.length){host.textContent='Нет заказов за период';return}
+  if(!ranked.length){
+    host.textContent=series.size?'Выкупы есть, заказов за период нет. Процент не рассчитывается.':'Нет заказов за период'
+    return
+  }
   const top=ranked.slice(0,level===2||level===3?15:5).map(([name])=>name)
   const names=top.slice()
   if(ranked.length>top.length)names.push('Прочее')
+  const showPrice=el('showPrice').checked
+  const showRate=el('showRate').checked
+  const rateColor='#087981'
   const priceColor='#a04681'
   paint.set('Прочее','#bbb6ad')
-  for(const name of [...names,'Средняя цена, ₽']){
+  const legend=new Map(names.map(name=>[name,paint.get(name)]))
+  if(showPrice)legend.set('Средняя цена, ₽',priceColor)
+  if(showRate)legend.set('Выкупаемость, %',rateColor)
+  for(const [name,shade] of legend){
     const label=document.createElement('span')
     const swatch=document.createElement('i')
-    swatch.style.background=paint.get(name)||priceColor
+    swatch.style.background=shade
     label.append(swatch,name)
     keys.append(label)
   }
@@ -240,70 +252,100 @@ function plot(series,step,start,end,ranked,paint){
     const item=series.get(key)
     const parts=names.map(name=>item?.parts.get(name)?.qty||0)
     if(names.length>top.length)parts[top.length]=(item?.qty||0)-parts.slice(0,top.length).reduce((a,b)=>a+b,0)
-    points.push({key,parts,qty:item?.qty||0,price:item?.qty?item.cents/100/item.qty:null})
+    points.push({key,parts,buys:item?.buys||0,rate:item?.qty?100*item.buys/item.qty:null,qty:item?.qty||0,price:item?.qty?item.cents/100/item.qty:null})
     if(step===10)d.setUTCDate(d.getUTCDate()+1)
     else if(step===7)d.setUTCMonth(d.getUTCMonth()+1,1)
     else d.setUTCFullYear(d.getUTCFullYear()+1,0,1)
   }
-  const maxQty=Math.max(1,...points.map(p=>p.qty))
+  const maxQty=Math.ceil(Math.max(1,...points.map(p=>p.qty))/4)*4
   const maxPrice=Math.max(1,...points.map(p=>p.price||0))
-  const width=Math.max(host.clientWidth,points.length*65+112)
-  const dx=(width-112)/points.length
+  const maxRate=Math.ceil(Math.max(100,...points.map(p=>p.rate||0))/20)*20
+  const right=showPrice&&showRate?106:showRate||showPrice?58:14
+  const margin=56+right
+  host.closest('.trend').style.setProperty('--chart-width',Math.max(820,points.length*112+150)+'px')
+  const height=Math.round(Math.min(380,Math.max(285,host.clientWidth*.235)))
+  const baseline=height-46
+  const plotHeight=baseline-38
+  const width=Math.max(Math.min(host.clientWidth,Math.max(640,points.length*112+112)),points.length*65+margin)
+  const dx=(width-margin)/points.length
   const canvas=document.createElement('canvas')
   const ratio=window.devicePixelRatio||1
   canvas.width=width*ratio
-  canvas.height=284*ratio
+  canvas.height=height*ratio
   canvas.style.width=width+'px'
-  canvas.style.height='284px'
+  canvas.style.height=height+'px'
   const ctx=canvas.getContext('2d')
   ctx.scale(ratio,ratio)
   ctx.font='11px Arial'
   ctx.textAlign='center'
   for(let i=0;i<=4;i++){
-    const y=238-i*48
+    const y=baseline-i*plotHeight/4
     ctx.fillStyle='#eeeae4'
-    ctx.fillRect(56,y,width-112,1)
+    ctx.fillRect(56,y,width-margin,1)
     ctx.fillStyle='#655e55'
-    ctx.fillText(fmt(maxQty*i/4,1),28,y+3)
-    ctx.fillStyle=priceColor
-    ctx.fillText(fmt(maxPrice*i/4),width-28,y+3)
+    ctx.fillText(fmt(maxQty*i/4),28,y+3)
+    if(showPrice){
+      ctx.fillStyle=priceColor
+      ctx.fillText(fmt(maxPrice*i/4)+' ₽',width-right+28,y+3)
+    }
+    if(showRate){
+      ctx.fillStyle=rateColor
+      ctx.fillText(fmt(maxRate*i/4)+'%',width-26,y+3)
+    }
   }
   const x=i=>56+(i+.5)*dx
-  const yPrice=p=>238-192*p.price/maxPrice
+  const barWidth=Math.min(72,dx*.68)
   points.forEach((p,i)=>{
-    let y=238
+    let y=baseline
     p.parts.forEach((q,j)=>{
       if(!q)return
-      const h=192*q/maxQty
+      const h=plotHeight*q/maxQty
       y-=h
       ctx.fillStyle=paint.get(names[j])
-      ctx.fillRect(x(i)-dx*.36,y,dx*.72,h)
+      ctx.fillRect(x(i)-barWidth/2,y,barWidth,h)
       ctx.strokeStyle='#0002'
-      ctx.strokeRect(x(i)-dx*.36,y,dx*.72,h)
+      ctx.strokeRect(x(i)-barWidth/2,y,barWidth,h)
     })
     ctx.fillStyle='#403a32'
-    ctx.fillText(p.key.split('-').reverse().join('.'),x(i),260)
-    ctx.fillText(fmt(p.qty),x(i),279)
-    if(p.price==null)return
-    ctx.strokeStyle=priceColor
+    ctx.fillText(p.key.split('-').reverse().join('.'),x(i),baseline+21)
+    ctx.fillText(fmt(p.qty),x(i),baseline+39)
+  })
+  function drawLine(field,limit,ink,suffix){
+    const y=p=>baseline-plotHeight*p[field]/limit
+    ctx.strokeStyle=ink
     ctx.lineWidth=2
     ctx.beginPath()
-    if(points[i-1]?.price!=null)ctx.moveTo(x(i-1),yPrice(points[i-1]))
-    ctx.lineTo(x(i),yPrice(p))
+    points.forEach((p,i)=>{
+      if(p[field]==null)return
+      if(points[i-1]?.[field]==null)ctx.moveTo(x(i),y(p))
+      else ctx.lineTo(x(i),y(p))
+    })
     ctx.stroke()
-    ctx.fillStyle=priceColor
-    ctx.beginPath()
-    ctx.arc(x(i),yPrice(p),3,0,Math.PI*2)
-    ctx.fill()
-    const text=fmt(p.price)+' ₽'
-    ctx.fillStyle='#fffdf6ed'
-    ctx.fillRect(x(i)-26,yPrice(p)-20,52,15)
-    ctx.fillStyle=priceColor
-    ctx.fillText(text,x(i),yPrice(p)-9)
-  })
+    points.forEach((p,i)=>{
+      if(p[field]==null)return
+      ctx.fillStyle=ink
+      ctx.beginPath()
+      ctx.arc(x(i),y(p),3,0,Math.PI*2)
+      ctx.fill()
+      const text=fmt(p[field],field==='rate'?1:0)+suffix
+      const labelWidth=ctx.measureText(text).width+8
+      const close=showPrice&&Math.abs(y(p)-(baseline-plotHeight*p.price/maxPrice))<28
+      const labelY=field==='rate'&&close?y(p)+16:y(p)-10
+      ctx.fillStyle='#fffdf6ed'
+      ctx.fillRect(x(i)-labelWidth/2,labelY-11,labelWidth,15)
+      ctx.fillStyle=ink
+      ctx.fillText(text,x(i),labelY)
+    })
+  }
+  if(showPrice)drawLine('price',maxPrice,priceColor,' ₽')
+  if(showRate)drawLine('rate',maxRate,rateColor,'%')
   canvas.onmousemove=e=>{
     const p=points[Math.floor((e.offsetX-56)/dx)]
-    canvas.title=p?[p.key,fmt(p.qty)+' шт.',p.price==null?'—':fmt(p.price,2)+' ₽',...names.map((n,j)=>n+' · '+p.parts[j])].join('\n'):''
+    if(!p){canvas.title='';return}
+    const details=[p.key,'Заказано · '+fmt(p.qty)+' шт.']
+    if(showPrice)details.push('Цена · '+(p.price==null?'—':fmt(p.price,2)+' ₽'))
+    if(showRate)details.push('Выкупили · '+fmt(p.buys)+' шт.', 'Выкупаемость · '+(p.rate==null?'—':fmt(p.rate,2)+'%'))
+    canvas.title=details.concat(names.map((n,j)=>n+' · '+p.parts[j])).join('\n')
   }
   canvas.onclick=e=>{
     const point=points[Math.floor((e.offsetX-56)/dx)]
@@ -317,6 +359,7 @@ function plot(series,step,start,end,ranked,paint){
     render()
   }
   host.append(canvas)
+  host.scrollLeft=0
 }
 function render(){
   const start=el('start').value,end=el('end').value
@@ -324,12 +367,13 @@ function render(){
   const span=(Date.parse(end)-Date.parse(start))/86400000
   const step=[span<32?10:span<730?7:4,10,7,4][el('period').selectedIndex]
   const series=new Map(),groups=new Map(),items=new Map()
-  let qty=0,cents=0
+  let qty=0,cents=0,buys=0
   for(const r of data){
     if(!start||!end||r.date<start||r.date>end||!fits(r))continue
+    buys+=r.buys
     qty+=r.qty
     cents+=r.cents
-    if(!r.qty&&!r.cents)continue
+    if(!r.qty&&!r.cents&&!r.buys)continue
     const key=r[fields[level]]
     const date=r.date.slice(0,step)
     add(series,date,r)
@@ -343,9 +387,10 @@ function render(){
     hues.get(key).add(r.color)
   }
   el('qty').textContent=fmt(qty)
+  el('bought').textContent='Выкупили · '+fmt(buys)+' шт. · '+(qty?fmt(100*buys/qty,2)+'%':'—')
   el('amount').textContent=fmt(cents/100,2)
   el('price').textContent=qty?fmt(cents/100/qty,2):'—'
-  el('count').textContent=span<0?'Проверьте даты':qty?'Позиций по ИП · '+items.size:'Нет заказов'
+  if(span<0)el('bought').textContent='Проверьте даты'
   const ranked=[...groups].filter(([,r])=>r.qty>0).sort((a,b)=>b[1].qty-a[1].qty)
   const palette=['#628976','#8064a2','#bc8155','#4877ab','#b95f64','#938a7c']
   const paint=new Map(ranked.map(([name],i)=>{
@@ -357,7 +402,7 @@ function render(){
   plot(series,step,start,end,ranked,paint)
   const lines=[...items].map(([key,item])=>{
     const sku=key.slice(2)
-    return [sku,'ИП '+key[0],item.color,item.qty,qty?100*item.qty/qty:0,item.cents/100,item.qty?item.cents/100/item.qty:null]
+    return [sku,'ИП '+key[0],item.color,item.qty,qty?100*item.qty/qty:0,item.buys,item.qty?100*item.buys/item.qty:null,item.cents/100,item.qty?item.cents/100/item.qty:null]
   })
   lines.sort((a,b)=>direction*(typeof a[sort]==='string'?a[sort].localeCompare(b[sort]):a[sort]-b[sort]))
   el('rows').replaceChildren()
@@ -369,7 +414,7 @@ function render(){
         const dot=document.createElement('i')
         dot.style.background=paints[v]
         cell.append(dot,' ',v)
-      }else cell.textContent=i<3?v:v==null?'—':fmt(v,[0,0,0,0,2,2,2][i])+(i===4?'%':'')
+      }else cell.textContent=i<3?v:v==null?'—':fmt(v,[0,0,0,0,2,0,2,2,2][i])+(i===4||i===6?'%':'')
     })
   }
 }
@@ -398,6 +443,8 @@ el('reset').onclick=()=>{
   el('ips').children[0].click()
   el('all').click()
 }
+el('showPrice').onchange=render
+el('showRate').onchange=render
 el('refresh').onclick=load
 el('exit').onclick=logout
 el('signin').onsubmit=async event=>{
@@ -416,4 +463,12 @@ el('signin').onsubmit=async event=>{
     el('gobtn').disabled=false
   }
 }
+let previousWidth=0
+new ResizeObserver(([entry])=>{
+  const width=entry.contentRect.width
+  if(width && width!==previousWidth && data.length){
+    previousWidth=width
+    render()
+  }
+}).observe(el('dashboard').querySelector('main'))
 if(loadPass())load()

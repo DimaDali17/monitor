@@ -6,16 +6,26 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Comfortaa:wght@400;600;700&display=swap">
 <link rel="stylesheet" href="../css/styles.css">
 <style>
-.header{height:auto;min-height:64px;flex-wrap:wrap;padding:10px 3%}
-main{width:94%;margin:20px auto}
+.header{height:auto;min-height:64px;flex-wrap:wrap;padding:10px max(20px,calc((100% - 1540px)/2))}
+main{width:min(1540px,100% - 40px);margin:14px auto}
 section,article{background:white;border:1px solid var(--border);border-radius:14px;padding:18px;min-width:0}
 section,.cards{margin-bottom:14px}
 .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.cards,.plots{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
-.plots{grid-template-columns:3fr 2fr}
+.overview{display:grid;grid-template-columns:minmax(290px,30%) minmax(0,1fr) minmax(230px,21%);gap:14px;margin-bottom:14px;align-items:start}
+.overview section{margin:0;padding:14px}
+.cards{display:grid;gap:8px;margin:0;min-width:0}
+.cards article{padding:11px 15px}
+.controls{min-width:0}
+.range{gap:6px;font-size:12px;padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid var(--border)}
+.range input{flex:1;min-width:0}
+.range .b{padding:5px 8px}
+.range #reset{margin-left:auto}
+.range input{padding:6px}
+.presets{width:100%;gap:5px}
+.trend{width:100%;max-width:var(--chart-width,100%)}
 input,select,summary{font:inherit;color:inherit;border:1px solid var(--border2);background:var(--bg3);padding:8px;border-radius:7px;cursor:pointer}
 small,#status{color:var(--ink2);font-size:11px}
-strong{display:block;font-size:clamp(16px,2vw,28px);margin:12px 0 4px}
+strong{display:block;font-size:clamp(18px,1.4vw,24px);margin:6px 0 3px}
 h2{font-size:15px;margin-right:auto}
 .scroll{overflow:auto;max-height:540px}
 main table{width:100%;border-collapse:collapse;font-size:12px}
@@ -24,24 +34,45 @@ main th{position:sticky;top:0;background:var(--bg3);cursor:pointer;z-index:1}
 main td:first-child,main th:first-child{text-align:left}
 tbody tr:hover{background:var(--bg3)}
 
-#filters{margin-bottom:14px}
+#filters{min-width:0}
 #filters .filter-row{display:flex;flex-direction:column;align-items:stretch;gap:3px;margin-bottom:8px}
 #filters .fb{position:relative;margin:0;min-width:0}
-#filters input{min-width:0;cursor:text}
+#filters input{min-width:100px;cursor:text}
 #filters .filter-label{padding:0}
 #filters .chip{border:0;cursor:pointer}
 #timeline{overflow:auto}
-#keys,#crumbs{font-size:11px;margin:14px 0}
+#keys,#crumbs{font-size:11px;margin:10px 0}
+.metrics{display:flex;gap:12px;flex-wrap:wrap;font-size:11px}
+.metrics label{display:flex;align-items:center;gap:5px;cursor:pointer}
+.metrics input{padding:0;margin:0;accent-color:#a04681}
+#showRate{accent-color:#087981}
 #keys span{display:flex;align-items:center;gap:5px}
 i{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid #0002;flex:none}
-#ranking{max-height:344px;overflow:auto}
-#ranking button{width:100%;display:grid;grid-template-columns:40% 1fr 54px 48px;gap:8px;border:0;background:white;font:inherit;font-size:11px;align-items:center;text-align:right;cursor:pointer;padding:4px 0}
+#ranking{max-height:202px;overflow:auto;scrollbar-gutter:stable}
+#ranking button{width:100%;display:grid;grid-template-columns:minmax(0,40%) 1fr 58px 49px;gap:8px;border:0;background:white;font:inherit;font-size:11px;align-items:center;text-align:right;cursor:pointer;padding:4px 0}
 #ranking button:hover{background:var(--bg3)}
 #ranking span{text-align:left;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #ranking div{background:var(--bg3);border-radius:4px}
 #ranking i{display:block;height:12px}
 #ranking small{color:var(--ink2)}
-@media(max-width:850px){.plots,.cards{grid-template-columns:1fr}.hright{margin:0}}
+@media(max-width:1120px){
+  .overview{grid-template-columns:minmax(265px,34%) minmax(0,1fr)}
+  .cards{grid-column:1/-1;grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:760px){
+  main{width:calc(100% - 20px)}
+  .header{padding:10px;position:static}
+  .overview{grid-template-columns:1fr;gap:10px}
+  .hright{margin:0}
+  .cards{grid-template-columns:1fr}
+  .cards article{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px}
+  .cards article small:last-child{width:100%}
+  #ranking button{grid-template-columns:minmax(0,43%) 1fr 44px 40px;gap:5px}
+  .trend{padding:12px}
+  .range{gap:5px}
+  .range input{font-size:11px;min-width:0}
+  .ctog{max-width:100%;flex-wrap:wrap}
+}
 [hidden]{display:none!important} .sov{display:flex}
 </style>
 <div class="sov" id="gate"><form class="sc" id="signin" style="width:360px">
@@ -54,25 +85,25 @@ i{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid
 <div class="tabs" id="ips"><button class="tab on">Все ИП</button><button class="tab">ИП 1 · EasyForm</button><button class="tab">ИП 2 · EZFR</button></div>
 <div class="hright"><span id="status">Загрузка…</span><button class="b" id="refresh">↻ Обновить</button></div><button class="b" id="exit">Выйти</button></header>
 <main>
-<section class="row">
-<input type="date" id="start" aria-label="Начало"> — <input type="date" id="end" aria-label="Конец">
-<button class="b" id="all">Всё время</button><button class="b" id="month">30 дней</button><button class="b" id="year">Год</button>
-<button class="b" id="reset">Сбросить</button>
-</section>
-<div class="filter-bar" id="filters"></div>
 <div id="result" hidden>
+<div class="overview">
+<div class="filter-bar controls"><div class="row range">
+<input type="date" id="start" aria-label="Начало"> — <input type="date" id="end" aria-label="Конец">
+<div class="row presets"><button class="b" id="all">Всё время</button><button class="b" id="month">30 дней</button><button class="b" id="year">Год</button>
+<button class="b" id="reset">Сбросить</button></div>
+</div>
+<div id="filters"></div></div>
+<section><div class="row"><h2>Структура спроса <small id="total"></small></h2><div class="ctog" id="cuts"></div></div>
+<div id="crumbs" class="row"></div><div id="ranking"></div></section>
 <div class="cards">
-<article><small>Заказано, шт.</small><strong id="qty"></strong><small id="count"></small></article>
+<article><small>Заказано, шт.</small><strong id="qty"></strong><small id="bought"></small></article>
 <article><small>Сумма заказов, ₽</small><strong id="amount"></strong><small>За вычетом комиссии WB</small></article>
 <article><small>Средняя цена, ₽/шт.</small><strong id="price"></strong><small>За вычетом комиссии WB</small></article>
 </div>
-<div class="plots">
-<section><div class="row"><h2>Динамика заказов</h2><div class="ctog" id="levels"></div><select id="period"><option>Авто</option><option>Дни</option><option>Месяцы</option><option>Годы</option></select></div><div id="keys" class="row"></div><div id="timeline" aria-label="Заказы по левой шкале, средняя цена по правой"></div></section>
-<section><div class="row"><h2>Структура спроса <small id="total"></small></h2><div class="ctog" id="cuts"></div></div>
-<div id="crumbs" class="row"></div><div id="ranking"></div></section>
 </div>
-<section><div class="row"><h2>Сравнение артикулов</h2><small>Сумма и цена после комиссии WB</small></div><br>
-<div class="scroll"><table><thead><tr><th>Артикул</th><th>ИП</th><th>Цвет</th><th>Заказано, шт.</th><th>Доля</th><th>Сумма, ₽</th><th>Средняя цена, ₽</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<section class="trend"><div class="row"><h2>Динамика заказов</h2><div class="metrics"><label><input type="checkbox" id="showPrice" checked>Средняя цена, ₽</label><label><input type="checkbox" id="showRate" checked>Выкупаемость, %</label></div><div class="ctog" id="levels"></div><select id="period"><option>Авто</option><option>Дни</option><option>Месяцы</option><option>Годы</option></select></div><div id="keys" class="row"></div><div id="timeline" aria-label="Заказы в штуках, средняя цена и выкупаемость"></div></section>
+<section><div class="row"><h2>Сравнение артикулов</h2><small>Выкупаемость = выкупы за период / заказы за период. Выкупы могут относиться к более ранним заказам.</small></div><br>
+<div class="scroll"><table><thead><tr><th>Артикул</th><th>ИП</th><th>Цвет</th><th>Заказано, шт.</th><th>Доля</th><th>Выкупили, шт.</th><th>Выкупаемость</th><th>Сумма, ₽</th><th>Средняя цена, ₽</th></tr></thead><tbody id="rows"></tbody></table></div></section>
 </div></main>
-</div><script type="module" src="history.js?v=3"></script>
+</div><script type="module" src="history.js?v=6"></script>
 </html>
