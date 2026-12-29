@@ -1,3 +1,4 @@
+import { readBook } from "../books.js";
 import { CM } from "../state.js";
 import { sheets, getBuyrate, artGroup } from "../api/sheets.js";
 import { ADS } from "../api/ads.js";
@@ -6,18 +7,7 @@ import { wbPrice, esc, iso } from "../utils.js";
 
 const LSKEY = "monitor_profit_overrides_v2";
 const OPENKEY = "monitor_profit_open_v2";
-const IP_DATA = {
-  1: {
-    arts:"https://docs.google.com/spreadsheets/d/e/2PACX-1vRv2VuvAbmweu5Q_5cj-zoss2s3RoFMwKfK2z6tp22oG7FFfNGvoR8LYAyv56tvnvdJc6wouLBaYpph/pub?gid=612792464&single=true&output=csv",
-    econ:"https://docs.google.com/spreadsheets/d/e/2PACX-1vRd-F9AS2AOqG3-_39PX6jHwU-5fYDYuojWhuz07tZM7qkIxxCZriy-fQiqxmwYPFm3Za82g-dU1T7B/pub?gid=1189729527&single=true&output=csv",
-    rashod:"https://docs.google.com/spreadsheets/d/e/2PACX-1vRd-F9AS2AOqG3-_39PX6jHwU-5fYDYuojWhuz07tZM7qkIxxCZriy-fQiqxmwYPFm3Za82g-dU1T7B/pub?gid=103296320&single=true&output=csv"
-  },
-  2: {
-    arts:"https://docs.google.com/spreadsheets/d/e/2PACX-1vS4upRNoJpKgaEClkUgzfEBePMDEIYNBNHGO-iV5wqa0lzZPh1wLKuRw-fC2XDyc-kixxFbq4nPbKh9/pub?gid=612792464&single=true&output=csv",
-    econ:"https://docs.google.com/spreadsheets/d/e/2PACX-1vQuVvUEHyqdVP2ZHULOoeNyKdJrnI5qHcp8EI9uEns-xFfRaH_OifbV4yZEqeS_1a7CBVKMQ2TYi9pp/pub?gid=1189729527&single=true&output=csv",
-    rashod:"https://docs.google.com/spreadsheets/d/e/2PACX-1vQuVvUEHyqdVP2ZHULOoeNyKdJrnI5qHcp8EI9uEns-xFfRaH_OifbV4yZEqeS_1a7CBVKMQ2TYi9pp/pub?gid=103296320&single=true&output=csv"
-  }
-};
+
 const PROF_DATA = {};
 const LAST_VM = {};
 const SORT = {};
@@ -101,8 +91,8 @@ const numRu = v => {const x=parseFloat(String(v??"").replace(/\u00a0/g,"").repla
 
 export async function loadProfitData(cab) {
   if(PROF_DATA[cab])return PROF_DATA[cab];
-  const src=IP_DATA[cab];if(!src)return {};
-  const [at,et,rt]=await Promise.all([src.arts,src.econ,src.rashod].map(async u=>{const r=await fetch(u);if(!r.ok)throw new Error("HTTP "+r.status);return r.text();}));
+  if (![1,2].includes(Number(cab))) return {};
+  const [at,et,rt] = await Promise.all(["arts","econ","rashod"].map(name => readBook(cab+"/"+name)));
   const ar=parseCSV(at), er=parseCSV(et), rr=parseCSV(rt);
   const ah=(ar[0]||[]).map(x=>x.trim().toLowerCase()), arts={};
   const ia=col(ah,"артикул поставщика","артикул"), ip=col(ah,"предмет"), iv=col(ah,"объём, л","объем, л","объём","объем","литр");

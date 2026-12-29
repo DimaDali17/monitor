@@ -1,4 +1,5 @@
-import { WORKER, CSV_NOMEN, CSV_NOMEN_2 } from '../js/config.js'
+import { readBook } from '../js/books.js'
+import { WORKER } from '../js/config.js'
 import { loadPass,authHeader,login,logout,expired } from '../js/api/auth.js'
 const el = id => document.getElementById(id)
 const fmt = (n, digits=0) => n.toLocaleString('ru-RU',{minimumFractionDigits:digits, maximumFractionDigits:digits})
@@ -37,12 +38,13 @@ async function load(){
     el('gate').hidden=true
     el('dashboard').hidden=false
     el('status').textContent='Загрузка Google Sheets…'
-    const sources=[WORKER+'/reports/1',WORKER+'/reports/2',CSV_NOMEN,CSV_NOMEN_2]
+    const sources=[WORKER+'/reports/1',WORKER+'/reports/2','1/arts','2/arts']
     const reports=await Promise.all(sources.map(async (source,index)=>{
-      const response=await fetch(source,{...(index<2 ? {headers:authHeader(),redirect:'error'} : {}),cache:'no-store',signal:AbortSignal.timeout(60000)})
-      if(!response.ok)throw Error(index<2?'Cloudflare':'Google Sheets')
+      if(index>=2) return catalog(await readBook(source))
+      const response=await fetch(source,{headers:authHeader(),redirect:'error',cache:'no-store',signal:AbortSignal.timeout(60000)})
+      if(!response.ok)throw Error('Cloudflare')
       const csv=await response.text()
-      return index<2?parse(csv,index+1):catalog(csv)
+      return parse(csv,index+1)
     }))
     data=reports.slice(0,2).flat()
     classify(reports.slice(2))

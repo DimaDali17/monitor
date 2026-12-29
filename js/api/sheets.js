@@ -1,5 +1,6 @@
+import { readBook } from "../books.js";
 import { RAW_SPLIT_GROUPS, RAW_SPLIT_DEFAULT, RAW_SAME_AS } from "../rawSplit.js";
-import { CSV_BUYRATE, CSV_RAW, CSV_MAP, CSV_NOMEN, CSV_NOMEN_2, CSV_SEASON, CSV_FBS_RULES, DEFAULT_BUYRATE } from "../config.js";
+import { CSV_BUYRATE, CSV_RAW, CSV_MAP, CSV_FBS_RULES, DEFAULT_BUYRATE } from "../config.js";
 import { applyFbsRulesSheet, FBS_RULES_SRC } from "../fbsRules.js";
 import { normSz, LAT_RE, latCh } from "../utils.js";
 
@@ -224,12 +225,7 @@ export function loadExternal() {
     try {
       /* Номенклатура ИП2 (EZFR) — необязательная: если не загрузится, остальное работает,
          а пользователь увидит плашку «группы EZFR пустые». */
-      const rN2p = fetch(CSV_NOMEN_2).then(async (r) => {
-        if (!r.ok) throw new Error(`Номенклатура ИП2: HTTP ${r.status}`);
-        const txt = await r.text();
-        if (/^\s*<(!doctype|html)/i.test(txt)) throw new Error("Номенклатура ИП2: Google вернул страницу вместо CSV (таблица не опубликована?)");
-        return txt;
-      }).catch((e) => { console.warn(e.message); return { err: e.message }; });
+      const rN2p = readBook("2/arts").catch((e) => { console.warn(e.message); return { err: e.message }; });
 
       /* Правила FBS из таблицы — необязательные: не загрузились — работают встроенные (js/fbsRules.js) */
       const rFbsP = fetch(CSV_FBS_RULES).then(async (r) => {
@@ -240,13 +236,13 @@ export function loadExternal() {
       }).catch((e) => { console.warn(e.message); return { err: e.message }; });
 
       const [rB, rR, rM, rN, rS] = await Promise.all(
-        [CSV_BUYRATE, CSV_RAW, CSV_MAP, CSV_NOMEN, CSV_SEASON].map((u, i) => fetch(u).then(async (r) => {
+        [CSV_BUYRATE, CSV_RAW, CSV_MAP].map((u, i) => fetch(u).then(async (r) => {
           const nm = ["Выкупаемость", "Остатки сводная (СГП+сырьё)", "Арт производ", "Номенклатура", "Сезон"][i];
           if (!r.ok) throw new Error(`${nm}: HTTP ${r.status}`);
           const txt = await r.text();
           if (/^\s*<(!doctype|html)/i.test(txt)) throw new Error(`${nm}: Google вернул страницу вместо CSV`);
           return txt;
-        }))
+        })).concat([readBook("1/arts"),readBook("1/season")])
       );
 
       sheets.buyrate = {}; sheets.ff = {}; sheets.sgp = {}; sheets.raw = {}; sheets.map = {}; sheets.artDisplay = {}; sheets.setByRawKey = {}; sheets.rawPrimaryForce = {}; sheets.nomen = {}; sheets.seasonWk = { winter: {}, summer: {} };
