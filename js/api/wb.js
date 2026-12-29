@@ -2,7 +2,7 @@ import { WORKER, WB_BASE, WB_GAP, WB_BACKOFF, WB_TIMEOUT, ORDERS_DAYS } from "..
 import { D } from "../state.js";
 import { authHeader, expired, isWorkerAuthFailure } from "./auth.js";
 import { td, yd, wd, daysAgo } from "../utils.js";
-import { cacheGet, cacheSet } from "./cache.js";
+import { cacheGet, cacheSet, cacheTimestamp } from "./cache.js";
 
 /* ══════════════════════════════════════════════════════════
    Почему раньше сыпался 429 — см. v4. Здесь только новое:
@@ -572,6 +572,7 @@ export async function loadWB(n, { force = false, onRetry } = {}) {
   const t = td(), y = yd(), w = wd();
 
   D[n] = {
+    ordersLoadedAt: cacheTimestamp(`wb${n}:orders`),
     isOz: false,
     allOrders: all,
     todayO:  all.filter((o) => (o.date || "").startsWith(t)),
@@ -615,5 +616,6 @@ export async function refreshWBOrders(n) {
   const t = td(), y = yd(), w = wd();
   D[n] = {...previous, allOrders: all, todayO: all.filter(o => (o.date || "").startsWith(t)), yestO: all.filter(o => (o.date || "").startsWith(y)), orders7: all.filter(o => (o.date || "") >= w && (o.date || "") < t), ordersUpdatedAt: Date.now()};
   cacheSet(`wb${n}:orders`, rows);
+  D[n].ordersLoadedAt = cacheTimestamp(`wb${n}:orders`);
   return true;
 }

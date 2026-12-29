@@ -56,3 +56,7 @@ export function cacheAge(key) {
   if (!m) return null;
   return Math.round((Date.now() - m.at) / 60000);
 }
+
+export function cacheTimestamp(key) {
+  return mem.get(key)?.at || null;
+}

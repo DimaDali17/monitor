@@ -2,7 +2,7 @@ import { WORKER, OZ_BASE, ORDERS_DAYS } from "../config.js";
 import { D } from "../state.js";
 import { authHeader, expired, isWorkerAuthFailure } from "./auth.js";
 import { td, yd, wd, daysAgo } from "../utils.js";
-import { cacheGet, cacheSet } from "./cache.js";
+import { cacheGet, cacheSet, cacheTimestamp } from "./cache.js";
 import { buyerPriceForProduct, buyerPriceWindow, weightedBuyerPrices, isCanceledPosting } from "./ozon-buyer-prices.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -324,6 +324,7 @@ async function fetchOzon(force) {
   const dayOf = (o) => (o.created_at || o.in_process_at || "").slice(0, 10);
 
   D[3] = {
+    ordersLoadedAt: fbsOrdErr ? cacheTimestamp("oz:orders_v3") : Math.min(cacheTimestamp("oz:orders_v3"), cacheTimestamp("oz:orders_fbs_v4")),
     isOz: true,
     allOrders: postings,
     todayO: postings.filter((o) => dayOf(o) === t),

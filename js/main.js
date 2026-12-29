@@ -28,6 +28,19 @@ import { esc } from "./utils.js";
 import { exportBlock } from "./export.js";
 
 let curTab = 1;
+const formatUpdate = new Intl.DateTimeFormat("ru-RU", {
+  timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", year: "numeric",
+  hour: "2-digit", minute: "2-digit"
+});
+function showDataTime() {
+  const label = document.getElementById("upd");
+  const times = (curTab === 4 ? [1, 2, 3] : [curTab])
+    .filter(n => D[n]?.ordersLoadedAt)
+    .map(n => (curTab === 4 ? cabName(n) + " " : "") + formatUpdate.format(D[n].ordersLoadedAt));
+  label.textContent = times.length ? "Заказы обновлены " + times.join(" · ") + " МСК" : "Заказы ещё не загружены";
+  label.title = "Время получения заказов кабинета. Для Ozon показана более ранняя из двух загрузок FBО и FBS.";
+}
+
 const loadingCabs = new Set();
 
 /* ══ Загрузка кабинета ══ */
@@ -65,8 +78,7 @@ async function reload(n, force = false) {
       }
     }
 
-    document.getElementById("upd").textContent =
-      "обновлено " + new Date().toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" });
+    showDataTime();
 
     if (curTab === 4) renderConso();
     else renderCabinet(n);
@@ -117,6 +129,7 @@ function updateOzonBuyerPrices(force = false) {
 /* ══ Вкладки ══ */
 function go(n) {
   curTab = n;
+  showDataTime();
   document.querySelectorAll(".tab").forEach((t, i) => t.classList.toggle("on", i === n - 1));
   document.querySelectorAll(".view").forEach((v, i) => (v.style.display = i === n - 1 ? "" : "none"));
 
@@ -425,12 +438,7 @@ function init() {
   document.getElementById("logo2").src = L2;
   document.getElementById("logo3").src = L3;
 
-  const clock = () => {
-    document.getElementById("clk").textContent =
-      new Date().toLocaleString("ru", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
-  };
-  clock();
-  setInterval(clock, 30000);
+  showDataTime();
 
   document.getElementById("verBtn").textContent = VERSION;
   checkVersion();
@@ -446,6 +454,7 @@ function init() {
         loadingCabs.add(n);
         try {
           if (await refreshWBOrders(n)) {
+            showDataTime();
             renderCabinet(n);
             if (curTab === 4) renderConso();
             console.log("WB: заказы обновлены", n, new Date().toLocaleTimeString());
