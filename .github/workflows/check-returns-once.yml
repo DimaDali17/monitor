@@ -28,7 +28,7 @@ jobs:
               const start = Date.now();
               const r = await fetch(WORKER+'/?cab='+cab+'&url='+encodeURIComponent(target), {headers:{...authHeader(),'X-Force':'1'},signal:AbortSignal.timeout(120000)});
               const data = r.status===204?{report:[]}:await r.json().catch(()=>({}));
-              console.log('RETURNS_CHECK_24',JSON.stringify({name,time:new Date().toISOString(),status:r.status,cache:r.headers.get('x-cache'),ms:Date.now()-start,ready:data.report?.filter(x=>/готов.*выдач/i.test(x.returnStatus||x.status||'')).length,...(!r.ok?{title:data.title,detail:data.detail,error:data.error,requestId:data.requestId}:{})}));
-            } catch (e) { console.log('RETURNS_CHECK_24',JSON.stringify({name,error:e.name})); }
+              console.log('RETURNS_CHECK_29',JSON.stringify({name,time:new Date().toISOString(),status:r.status,cache:r.headers.get('x-cache'),ms:Date.now()-start,ready:data.report?.filter(x=>/готов.*выдач/i.test(x.returnStatus||x.status||'')).length,...(!r.ok?{title:data.title,detail:data.detail,error:data.error,requestId:data.requestId||data.request_id,cfError:r.headers.get('cf-error-type'),ray:r.headers.get('cf-ray')}:{})}));
+            } catch (e) { console.log('RETURNS_CHECK_29',JSON.stringify({name,error:e.name})); }
           }
           JS
