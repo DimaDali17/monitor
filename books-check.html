@@ -1,0 +1,27 @@
+<!doctype html><meta charset="utf-8"><title>Сверка бухгалтерий</title><pre>Загрузка…</pre><script type="module">
+import {WORKER} from './js/config.js';
+import {loadPass,authHeader} from './js/api/auth.js';
+import {parseCSV} from './js/api/sheets.js';
+const out=document.querySelector('pre');
+const paths=['1/arts','1/econ','1/rashod','2/arts','2/econ','2/rashod','1/season'];
+const urls=["https://docs.google.com/spreadsheets/d/e/2PACX-1vRv2VuvAbmweu5Q_5cj-zoss2s3RoFMwKfK2z6tp22oG7FFfNGvoR8LYAyv56tvnvdJc6wouLBaYpph/pub?gid=612792464&single=true&output=csv","https://docs.google.com/spreadsheets/d/e/2PACX-1vRd-F9AS2AOqG3-_39PX6jHwU-5fYDYuojWhuz07tZM7qkIxxCZriy-fQiqxmwYPFm3Za82g-dU1T7B/pub?gid=1189729527&single=true&output=csv","https://docs.google.com/spreadsheets/d/e/2PACX-1vRd-F9AS2AOqG3-_39PX6jHwU-5fYDYuojWhuz07tZM7qkIxxCZriy-fQiqxmwYPFm3Za82g-dU1T7B/pub?gid=103296320&single=true&output=csv","https://docs.google.com/spreadsheets/d/e/2PACX-1vS4upRNoJpKgaEClkUgzfEBePMDEIYNBNHGO-iV5wqa0lzZPh1wLKuRw-fC2XDyc-kixxFbq4nPbKh9/pub?gid=612792464&single=true&output=csv","https://docs.google.com/spreadsheets/d/e/2PACX-1vQuVvUEHyqdVP2ZHULOoeNyKdJrnI5qHcp8EI9uEns-xFfRaH_OifbV4yZEqeS_1a7CBVKMQ2TYi9pp/pub?gid=1189729527&single=true&output=csv","https://docs.google.com/spreadsheets/d/e/2PACX-1vQuVvUEHyqdVP2ZHULOoeNyKdJrnI5qHcp8EI9uEns-xFfRaH_OifbV4yZEqeS_1a7CBVKMQ2TYi9pp/pub?gid=103296320&single=true&output=csv","https://docs.google.com/spreadsheets/d/e/2PACX-1vRv2VuvAbmweu5Q_5cj-zoss2s3RoFMwKfK2z6tp22oG7FFfNGvoR8LYAyv56tvnvdJc6wouLBaYpph/pub?gid=1493619127&single=true&output=csv"];
+async function read(url,privateRead){
+ const r=await fetch(url,{cache:'no-store',...(privateRead?{headers:authHeader(),redirect:'error'}:{})});
+ if(!r.ok){const e=await r.json().catch(()=>({}));throw Error([r.status,e.stage,e.status].join(' '))}
+ return r.text();
+}
+try{
+ if(!loadPass())throw Error('Войдите в монитор');
+ const meta=JSON.parse(await read(WORKER+'/books/check',true));
+ out.textContent=meta.map(x=>x.cab+' '+x.name+' '+x.title).join('\n')+'\n';
+ for(const [i,p] of paths.entries()){
+ try{
+ const [a,b]=await Promise.all([read(urls[i],false),read(WORKER+'/books/'+p,true)]);
+ const norm=s=>s.replace(/^\ufeff/,'').replace(/\r\n/g,'\n').trimEnd();
+ const x=parseCSV(a),y=parseCSV(b);
+ out.textContent+=p+' '+x.length+' / '+y.length+' '+(x.length&&JSON.stringify(x)===JSON.stringify(y)?'OK':'DIFF')+' '+(norm(a)===norm(b)?'CSV identical':'CSV format differs')+'\n';
+ }catch(e){out.textContent+=p+' '+e.message+'\n'}
+ }
+ out.textContent+='Готово';
+}catch(e){out.textContent=e.message}
+</script>
