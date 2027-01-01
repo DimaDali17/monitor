@@ -221,9 +221,7 @@ async function loadCards(cab, onRetry) {
           techSize: sz.techSize || "—",
           subject: subj,
         };
-        /* Баркоды нужны для запроса остатков FBS (marketplace v3/stocks).
-           У размера их может быть несколько (наш + GTIN из «Честного знака») —
-           берём все, размер один и тот же (chrt). */
+        /* Сохраняем баркоды каталога для совместимости. Остатки FBS читаем по chrtId. */
         for (const bc of sz.skus || []) {
           if (bc) cards.byBarcode[String(bc)] = {
             supplierArticle: art, techSize: sz.techSize || "—", subject: subj, chrt: String(chrt),
@@ -391,7 +389,7 @@ async function loadWarehouseRemains(cab, onRetry) {
 /* ══════════ Остатки FBS (склад продавца) ══════════
    Источник — Marketplace API, ДРУГОЙ домен и ДРУГАЯ область ключа:
      GET  /api/v3/warehouses            — список складов продавца (id)
-     POST /api/v3/stocks/{warehouseId}  — { skus:[баркоды] } → { stocks:[{sku,amount}] }
+     POST /api/v3/stocks/{warehouseId}  — { chrtIds:[ID размеров] } → { stocks:[{chrtId,amount}] }
    ВАЖНО: воркер должен пропускать домен marketplace-api.wildberries.ru
    и подставлять для него ключ с областью «Маркетплейс». Если этого нет —
    запросы вернут ошибку, FBS-остаток будет пустым, колонка покажет «—».
@@ -410,7 +408,8 @@ async function loadFBS(cab, onRetry) {
   let whs = [];
   try {
     const w = await wbGet(`${MP_BASE}/api/v3/warehouses`, cab, false, onRetry);
-    whs = Array.isArray(w) ? w : (w?.warehouses || w?.data || []);
+    whs = Array.isArray(w) ? w : (w?.warehouses ?? w?.data);
+    if (!Array.isArray(whs)) throw new Error("WB вернул некорректный список складов");
   } catch (e) {
     console.warn(`Кабинет ${cab}: FBS-склады не загрузились — ${e.message}`);
     problems.push({ what: "FBS-остатки: список складов", why: e.message, effect: "колонки FBS пустые" });
@@ -424,58 +423,51 @@ async function loadFBS(cab, onRetry) {
   const whIds = Object.keys(whName);
   if (!whIds.length) { console.warn(`Кабинет ${cab}: нет складов FBS`); return empty(); }   /* складов нет — это не ошибка */
 
-  /* 2. Баркоды товаров из карточек */
+  /* 2. ID размеров из карточек. WB больше не принимает skus для остатков. */
   const cards = cardsOf(cab);
-  const barcodes = Object.keys(cards.byBarcode || {});
-  if (!barcodes.length) {
-    console.warn(`Кабинет ${cab}: нет баркодов (нужны карточки) — FBS пропущен`);
-    problems.push({ what: "FBS-остатки", why: "нет баркодов товаров (справочник карточек пуст)", effect: "колонки FBS пустые" });
+  const chrtIds = Object.keys(cards.byChrt || {}).map(Number).filter((id) => Number.isSafeInteger(id) && id > 0);
+  if (cards.degraded || !cards.ready || !chrtIds.length) {
+    console.warn(`Кабинет ${cab}: нет полного каталога размеров — FBS пропущен`);
+    problems.push({ what: "FBS-остатки", why: "нет полного справочника ID размеров товаров", effect: "колонки FBS пустые" });
     return empty();
   }
 
-  /* 3. Остатки по каждому складу, батчами по 1000 баркодов.
-     fbs    — "арт · размер" → шт (сумма по складам, для дефицита);
-     fbsWh  — название склада → шт (сумма по товарам, для «Остатки по складам»). */
+  /* 3. Остатки по каждому складу, батчами до 1000 chrtId.
+     Один chrtId — один размер независимо от количества баркодов. */
   const fbs = {}, fbsWh = {}, fbsCells = {};
-  let dupSizes = 0;
   for (const wid of whIds) {
     const nm = whName[wid];
-    /* Остатки склада собираем по РАЗМЕРУ: у размера бывает 2 баркода (наш + GTIN).
-       Если WB вернул одно и то же количество по обоим — это один и тот же остаток,
-       считаем один раз; разные количества — разные остатки, складываем. */
-    const bySize = {};   /* chrt (или «арт · размер») → { key, amts: [] } */
-    for (let i = 0; i < barcodes.length; i += 1000) {
-      const skus = barcodes.slice(i, i + 1000);
-      let data;
+    for (let i = 0; i < chrtIds.length; i += 1000) {
+      const part = chrtIds.slice(i, i + 1000);
       try {
-        data = await wbPost(`${MP_BASE}/api/v3/stocks/${wid}`, { skus }, cab, onRetry, FBS_GAP);
+        const data = await wbPost(`${MP_BASE}/api/v3/stocks/${wid}`, { chrtIds: part }, cab, onRetry, FBS_GAP);
+        const rows = data?.stocks ?? data?.data?.stocks;
+        if (!Array.isArray(rows)) throw new Error("WB вернул некорректный ответ остатков (нет stocks)");
+        const requested = new Set(part);
+        const batch = new Map();
+        for (const r of rows) {
+          const id = r?.chrtId ?? r?.chrtID;
+          const amt = r?.amount;
+          if (!requested.has(id) || !Number.isSafeInteger(amt) || amt < 0 || batch.has(id)) {
+            throw new Error("WB вернул некорректные ID размеров или количества остатков");
+          }
+          batch.set(id, amt);
+        }
+        for (const [id, amt] of batch) {
+          if (!amt) continue;
+          const meta = cards.byChrt[String(id)];
+          const key = meta.supplierArticle + " · " + (meta.techSize || "—");
+          fbs[key] = (fbs[key] || 0) + amt;
+          fbsWh[nm] = (fbsWh[nm] || 0) + amt;
+          (fbsCells[key] ||= {})[nm] = (fbsCells[key][nm] || 0) + amt;
+        }
       } catch (e) {
         console.warn(`Кабинет ${cab}: FBS-остатки склад ${wid} — ${e.message}`);
-        problems.push({ what: `FBS-остатки склада «${nm}»`, why: e.message, effect: "FBS занижен — нет этого склада" });
-        continue;
+        problems.push({ what: `FBS-остатки склада «${nm}»`, why: e.message, effect: "FBS занижен — неполный ответ склада" });
       }
-      const rows = data?.stocks || data?.data?.stocks || [];
-      for (const r of rows) {
-        const bc = String(r.sku || r.barcode || "");
-        const amt = r.amount ?? r.quantity ?? 0;
-        if (!bc || !amt) continue;
-        const meta = cards.byBarcode[bc];
-        if (!meta) continue; /* баркод не из нашего каталога */
-        const key = meta.supplierArticle + " · " + (meta.techSize || "—");
-        (bySize[meta.chrt || key] ||= { key, amts: [] }).amts.push(amt);
-      }
-    }
-    for (const { key, amts } of Object.values(bySize)) {
-      const same = amts.length > 1 && amts.every((a) => a === amts[0]);
-      if (same) dupSizes++;
-      const amt = same ? amts[0] : amts.reduce((x, y) => x + y, 0);
-      fbs[key] = (fbs[key] || 0) + amt;
-      fbsWh[nm] = (fbsWh[nm] || 0) + amt;
-      (fbsCells[key] ||= {})[nm] = (fbsCells[key][nm] || 0) + amt;
     }
   }
-  if (dupSizes) console.log(`Кабинет ${cab}: FBS — у ${dupSizes} размеров два баркода с одинаковым остатком, посчитан один раз`);
-  console.log(`Кабинет ${cab}: FBS-остатки по ${Object.keys(fbs).length} позициям, складов ${whIds.length}`);
+  console.log(`Кабинет ${cab}: FBS-остатки по ${Object.keys(fbs).length} позициям, складов ${whIds.length}, всего ${Object.values(fbs).reduce((a, b) => a + b, 0)} шт`);
 
   /* Сборочные задания FBS (Marketplace) — чтобы у каждого FBS-заказа знать склад.
      Свяжем со Statistics-заказами по srid (фолбэк rid); склад по warehouseId → имя. */
@@ -503,7 +495,7 @@ async function loadFBS(cab, onRetry) {
     problems.push({ what: "FBS-заказы: склад отгрузки", why: e.message, effect: "у FBS-заказов не будет названия склада" });
   }
 
-  return { fbs, fbsWh, fbsCells, sridWh };
+  return { fbs, fbsWh, fbsCells, sridWh, problems };
 }
 
 /* ══════════ Основная загрузка кабинета ══════════ */
@@ -523,12 +515,12 @@ export async function loadWB(n, { force = false, onRetry } = {}) {
      Если токена «Контент» нет, воркер вернёт понятную 500: тогда
      работаем на артикулах из заказов, без размеров. */
   try {
-    /* старый кэш без byBarcode не годится — из-за него FBS пропускался */
+    /* Для остатков FBS нужен справочник byChrt. */
     const hit0 = force ? null : cacheGet(`wb${n}:cards`);
     /* …и кэш без склеек (imt) — тоже: по ним реклама объединяет артикулы */
-    const hit = hit0 && hit0.byBarcode && Object.keys(hit0.byBarcode).length && hit0.withImt ? hit0 : null;
+    const hit = hit0 && hit0.byChrt && Object.keys(hit0.byChrt).length && hit0.withImt ? hit0 : null;
     if (hit) {
-      /* byBarcode тоже из кэша: без него FBS-остатки молча пропускались («нет баркодов») */
+      /* Каталог размеров и баркодов из кэша. */
       CARDS[n] = { byChrt: hit.byChrt, byNm: hit.byNm, byBarcode: hit.byBarcode || {}, ready: true, degraded: false };
       console.log(`Кабинет ${n}: каталог из кэша, ${Object.keys(hit.byChrt).length} размеров`);
     } else {
@@ -555,7 +547,7 @@ export async function loadWB(n, { force = false, onRetry } = {}) {
      отдавал бы те же пустые FBS. */
   let fbsRes = { fbs: {}, fbsWh: {}, fbsCells: {}, sridWh: {} };
   try {
-    fbsRes = await cached(`wb${n}:fbs3`, force, () => loadFBS(n, onRetry),
+    fbsRes = await cached(`wb${n}:fbs4`, force, () => loadFBS(n, onRetry),
       (r) => !(r.problems && r.problems.length));
     issues.push(...(fbsRes.problems || []));
   } catch (e) {

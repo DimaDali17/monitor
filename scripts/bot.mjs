@@ -295,6 +295,11 @@ if (MODE === "morning" || MODE === "fbs") {
     const sum = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);
     const fbsIssue = (D[n].issues || []).find((x) => /остатки/i.test(x.what || "") && /FBS|product\/info\/stocks/i.test(`${x.what || ""} ${x.effect || ""}`));
     const apiFbsTotal = sum(D[n].fbs || {});
+    /* Даже частичный сбой остатков WB нельзя трактовать как обнуление склада. */
+    if (n !== 3 && fbsIssue) {
+      problems.push(`⚠️ ${cabName(n)}: остатки FBS не удалось проверить — ${esc(fbsIssue.why || "неполные данные WB")}. Предыдущий снимок сохранён.`);
+      continue;
+    }
     if (n === 3 && !fbsIssue) {
       next.ozonFbsZeroBaseline = true;
       if (!prev?.ozonFbsZeroBaseline && apiFbsTotal === 0) {
